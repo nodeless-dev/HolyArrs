@@ -120,7 +120,7 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 				if a.refuse(w, r, true) {
 					return
 				}
-				if subtle.ConstantTimeCompare([]byte(r.Header.Get(CSRFHeader)), []byte(who.CSRF)) != 1 {
+				if subtle.ConstantTimeCompare([]byte(requestCSRF(r)), []byte(who.CSRF)) != 1 {
 					fail(w, http.StatusForbidden, "missing or wrong CSRF token")
 					return
 				}
@@ -128,7 +128,7 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(webserver.ContextWith(r.Context(), who)))
 			return
 		}
-		if a.strictLocal(r) {
+		if !seerrPath(r.URL.Path) && a.strictLocal(r) {
 			// The picked person, with their own role and limits; nobody
 			// (sign in) when they are gone or a guard holds.
 			if who, _, ok := a.localCaller(r.Context()); ok {
@@ -163,6 +163,8 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 // public routes need no sign-in.
 func public(r *http.Request) bool {
 	switch r.Method + " " + r.URL.Path {
+	case "GET /seer/api/v1/status", "HEAD /seer/api/v1/status", "GET /seer/api/v1/settings/public", "HEAD /seer/api/v1/settings/public", "POST " + SeerrLoginPath, "POST " + SeerrQuickStartPath, "POST " + SeerrQuickFinishPath:
+		return true
 	case "GET /healthz", "HEAD /healthz", "GET /readyz", "HEAD /readyz", "GET /ping", "HEAD /ping", "GET /login", "GET /plex-done", "GET /api/v1/auth/state",
 		"POST /api/v1/auth/login", "POST /api/v1/auth/setup", "POST /api/v1/auth/login/two-factor",
 		"POST /api/v1/auth/oidc/start", "GET /api/v1/auth/oidc/callback", "POST /api/v1/auth/oidc/finish",
@@ -316,7 +318,7 @@ func (a *Auth) behindHTTPS(r *http.Request) bool {
 }
 
 func wantsPage(r *http.Request) bool {
-	return r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/live"
+	return r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/api/") && !seerrPath(r.URL.Path) && r.URL.Path != "/live"
 }
 
 // mcpPath is the AI connection route, the only one a bearer key reaches.

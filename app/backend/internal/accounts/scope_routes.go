@@ -10,6 +10,15 @@ import (
 // RouteScopes names routes whose scope is not the one the method and
 // RoutePerms give them (see RouteScope).
 var RouteScopes = map[string]string{
+	// Seerr honors the key scope and the permissions of its owner.
+	"GET " + SeerrJellyfinUserPath:                   webserver.ScopeRead,
+	"GET /seer/api/v1/":                              webserver.ScopeRead,
+	"GET /seer/api/v1/settings/public":               webserver.ScopeAdmin,
+	"GET /seer/api/v1/status":                        webserver.ScopeAdmin,
+	"POST /seer/api/v1/":                             webserver.ScopeWrite,
+	"POST " + SeerrQuickStartPath:                    webserver.ScopeAdmin,
+	"POST " + SeerrQuickFinishPath:                   webserver.ScopeAdmin,
+	"POST " + SeerrLoginPath:                         webserver.ScopeAdmin,
 	"GET /api/v1/plugin-hooks/import-check":          webserver.ScopeAdmin,
 	"GET /api/v1/my/plugin-links/code/{code}":        webserver.ScopeAdmin,
 	"GET /api/v1/library/cleanup-rules":              webserver.ScopeAdmin,

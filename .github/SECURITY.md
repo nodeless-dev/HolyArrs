@@ -1,27 +1,7 @@
-# Security
+# Sécurité
 
-## Report a problem privately
+Signale les problèmes du fork via le [signalement privé GitHub](https://github.com/nodeless-dev/HolyArrs/security/advisories/new). Indique la version du fork, les étapes de reproduction et l’impact. Retire les clés API, mots de passe et jetons des captures et journaux.
 
-Please do not open a public issue for a security problem. Report it in one of these ways:
+Pour un problème du projet officiel, suis sa [politique de sécurité](https://github.com/HolyArrs/HolyArrs/security/policy).
 
-- On GitHub: open the Security tab of https://github.com/HolyArrs/HolyArrs and click "Report a vulnerability".
-- By email: support@HolyArrs.com
-
-Tell us what you found, how to reproduce it, your HolyArrs version (Settings > This app, or the image tag) and how you run it (Docker, NAS, behind a reverse proxy).
-
-We answer within 7 days and keep you posted while we fix it. When the fix ships, we credit you in the release notes unless you ask us not to.
-
-## Check that a download is ours
-
-Every image and Linux download is built and signed on GitHub, with a record of how it was built and a list of what is inside it. Check one with the [GitHub CLI](https://cli.github.com):
-
-```bash
-gh attestation verify oci://docker.io/holyarrs/holyarrs:<version> --repo HolyArrs/HolyArrs
-gh attestation verify holyarrs_<version>_linux_amd64 --repo HolyArrs/HolyArrs
-```
-
-If it doesn't say the check passed, don't run that file. More in [Verify the image](https://github.com/HolyArrs/HolyArrs/blob/main/docs/run/updates.md#verify-the-image).
-
-## Supported versions
-
-Only the latest release gets security fixes. Please update before you report.
+Le ZIP de chaque release est accompagné de sa somme SHA-256. Le ZIP contient aussi les sommes des fichiers de déploiement.

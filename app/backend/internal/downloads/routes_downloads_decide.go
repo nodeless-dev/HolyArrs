@@ -226,12 +226,12 @@ func (a *Web) decisions(ctx context.Context, slotID int64) ([]DecisionView, erro
 			_ = a.Store.Read().QueryRowContext(ctx, "SELECT name FROM releases WHERE id = ?", *out[i].ReleaseID).Scan(&out[i].ReleaseName)
 		}
 		if out[i].Kind == "movie" && out[i].DownloadID != nil {
-			if f := a.importer().ReviewFile(ctx, *out[i].DownloadID); f != "" {
+			if f := a.ReviewImporter().ReviewFile(ctx, *out[i].DownloadID); f != "" {
 				out[i].ImportFile = filepath.Base(f)
 			}
 		}
 		if out[i].DownloadID != nil {
-			out[i].ImportFolder = a.importer().ReviewFolder(ctx, *out[i].DownloadID)
+			out[i].ImportFolder = a.ReviewImporter().ReviewFolder(ctx, *out[i].DownloadID)
 			out[i].Reading = a.Manager().Rereading(*out[i].DownloadID)
 		}
 		if out[i].Reason != "" {
@@ -424,8 +424,8 @@ func (a *Web) decide(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// importer places files the way the import job does, for Review's Import this file.
-func (a *Web) importer() *importer.Importer {
+// ReviewImporter builds the importer used by clients that confirm a file in Review.
+func (a *Web) ReviewImporter() *importer.Importer {
 	im := &importer.Importer{Store: a.Store, OnImported: a.Manager().ClearFinished}
 	if a.Live != nil {
 		im.Live = a.Live
@@ -449,7 +449,7 @@ func (a *Web) importReviewFile(w http.ResponseWriter, r *http.Request, dv Decisi
 		webserver.Fail(w, http.StatusConflict, "this movie already has a file; send replace to put this one in its place")
 		return
 	}
-	res, err := a.importer().ImportReviewFile(r.Context(), dv.SlotID, *dv.DownloadID, replace, actor(r))
+	res, err := a.ReviewImporter().ImportReviewFile(r.Context(), dv.SlotID, *dv.DownloadID, replace, actor(r))
 	if err != nil {
 		webserver.Internal(w, "api", err)
 		return

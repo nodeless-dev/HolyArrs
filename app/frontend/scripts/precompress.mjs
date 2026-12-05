@@ -5,9 +5,10 @@
 // server rewrites it on every page load.
 import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, extname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, constants } from 'node:zlib';
 
-const dist = new URL('../dist/', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+const dist = fileURLToPath(new URL('../dist/', import.meta.url));
 const exts = new Set(['.js', '.css', '.html', '.svg', '.json', '.txt']);
 let n = 0, before = 0, after = 0;
 function walk(dir) {

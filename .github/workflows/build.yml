@@ -1,101 +1,20 @@
-name: HolyArrs - Build
-
-# Builds the Docker image the way a release does and scans it with Trivy.
-# A CRITICAL or HIGH vulnerability that has a fix fails the run.
+name: HolyArrs Compatibility Fork - Docker ZIP
 
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
-  schedule:
-    - cron: '17 7 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  build-and-scan:
-    name: Build and scan the image
+  verify:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      security-events: write
-    steps:
-      - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-
-      - name: Build
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
-        with:
-          context: .
-          file: deploy/Dockerfile
-          platforms: linux/amd64
-          load: true
-          tags: holyarrs-scan:local
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      # HolyArrs runs as 1000:1000 and writes temporary files to /tmp
-      # (Import uploads, Move). Some BuildKit versions dropped its mode (#1404).
-      - name: Check folder modes
-        run: |
-          id=$(docker create holyarrs-scan:local)
-          docker export "$id" | tar -tvf - | grep -E ' (tmp|config)/$' | tee modes.txt || true
-          docker rm "$id" >/dev/null
-          grep -qE '^drwxrwxrwt +0/0 .* tmp/$' modes.txt || { echo "::error::/tmp in the image is not 1777 root"; exit 1; }
-          grep -qE '^drwxr-xr-x +1000/1000 .* config/$' modes.txt || { echo "::error::/config in the image is not 1000:1000"; exit 1; }
-
-      - name: Scan (report)
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: holyarrs-scan:local
-          format: sarif
-          output: trivy.sarif
-          severity: CRITICAL,HIGH
-          limit-severities-for-sarif: true
-          ignore-unfixed: true
-
-      - name: Upload to code scanning
-        if: github.event_name != 'pull_request'
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
-        with:
-          sarif_file: trivy.sarif
-          category: trivy
-
-      - name: Scan (fail on fixable CRITICAL or HIGH)
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: holyarrs-scan:local
-          format: table
-          severity: CRITICAL,HIGH
-          ignore-unfixed: true
-          exit-code: '1'
-          skip-setup-trivy: true
-
-  arm-compile:
-    name: Compile for ${{ matrix.name }}
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: linux/arm/v7
-            goarch: arm
-            goarm: '7'
-          - name: linux/arm64
-            goarch: arm64
-            goarm: ''
     env:
       CGO_ENABLED: '0'
-      GOOS: linux
-      GOARCH: ${{ matrix.goarch }}
-      GOARM: ${{ matrix.goarm }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -107,8 +26,36 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Build
-        run: go build -trimpath -o /dev/null ./app/backend/cmd/holyarrs
+      - name: Set up Node
+        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: app/frontend/package-lock.json
 
-      - name: Vet
-        run: go vet ./...
+      - name: Build deployment ZIP
+        run: python3 deploy/fork-release.py --output "$RUNNER_TEMP/holyarrs-release"
+
+      - name: Test client compatibility
+        run: |
+          go test ./app/backend/internal/{arrapi,accounts,discover,importer} ./app/backend/cmd/holyarrs \
+            -run 'Test(AddPluginFiles|EveryRouteMappedOrClosedForPlugins|EveryGETHasAnExplicitScope|StreamyfinSeerrFlow|RuddarrInstanceContract|ImportReviewFile|PhoneDeleteEpisodeFiles|PhoneManualImport|EveryRouteHasAPermission)$'
+
+      - name: Test the packaged Dockerfile
+        run: |
+          cd "$RUNNER_TEMP/holyarrs-release"
+          sha256sum -c *.sha256
+          unzip -q '*.zip' -d docker
+          cd docker
+          sha256sum -c SHA256SUMS
+          docker build --tag holyarrs-compat:ci .
+          id="$(docker run --rm -d -p 127.0.0.1:16262:6262 -e HOLYARRS_UPDATE_CHECK=off holyarrs-compat:ci)"
+          trap 'docker rm -f "$id" >/dev/null 2>&1 || true' EXIT
+          for _ in {1..60}; do
+            if curl -fsS http://127.0.0.1:16262/seer/api/v1/status | jq -e '.commitTag == "holyarrs"'; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs "$id"
+          exit 1

@@ -105,6 +105,21 @@ func (im *Importer) downloadContent(d domain.Download, dr domain.Downloader) str
 // grabbed for, the way a by-hand import does. With replace, the Slot's file
 // goes to the holding folder (Recently deleted) first.
 func (im *Importer) ImportReviewFile(ctx context.Context, slotID, downloadID int64, replace bool, by domain.Actor) (ByHandResult, error) {
+	return im.importReviewFile(ctx, slotID, downloadID, "", replace, by)
+}
+
+// ImportPickedReviewFile verifies the file the client selected while the
+// importer holds the file lock, then uses Review's regular import.
+func (im *Importer) ImportPickedReviewFile(ctx context.Context, slotID, downloadID int64, path string, by domain.Actor) (ByHandResult, error) {
+	if path == "" {
+		return ByHandResult{Outcome: "refused", Error: "select a file first"}, nil
+	}
+	return im.importReviewFile(ctx, slotID, downloadID, path, false, by)
+}
+
+func (im *Importer) importReviewFile(ctx context.Context, slotID, downloadID int64, expected string, replace bool, by domain.Actor) (ByHandResult, error) {
+	unlock := im.Store.LockFiles()
+	defer unlock()
 	var d domain.Download
 	if err := database.Get(ctx, im.Store.Read(), "downloads", downloadID, &d); err != nil {
 		return ByHandResult{}, err
@@ -113,6 +128,9 @@ func (im *Importer) ImportReviewFile(ctx context.Context, slotID, downloadID int
 		return ByHandResult{Outcome: "refused", Error: "the download was not grabbed for this movie"}, nil
 	}
 	src := im.ReviewFile(ctx, downloadID)
+	if expected != "" && src != expected {
+		return ByHandResult{Outcome: "refused", Error: "the selected file is no longer available for this download"}, nil
+	}
 	if src == "" {
 		// The video this card offered is not there any more: the card says so, not why an earlier try failed.
 		if err := im.Store.Write(ctx, func(tx *sql.Tx) error {
@@ -122,8 +140,6 @@ func (im *Importer) ImportReviewFile(ctx context.Context, slotID, downloadID int
 		}
 		return ByHandResult{Outcome: "refused", Error: ErrNoReviewFile.Error()}, nil
 	}
-	unlock := im.Store.LockFiles()
-	defer unlock()
 	db := im.Store.Read()
 	ns, err := mediafiles.ReadNaming(ctx, db)
 	if err != nil {

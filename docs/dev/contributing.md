@@ -13,7 +13,7 @@ Make one small change in the right place and send it as a pull request.
 - Wait for a reply, so you do not build something that will not be merged.
 - Finish [Setup](setup.md) so you can build and run HolyArrs.
 
-Questions and ideas go to the [HolyArrs Community](https://community.holyarrs.com). [Discord](https://discord.com/invite/mthsvesKpC) and [r/HolyArrs](https://www.reddit.com/r/HolyArrs/) work too. Issues are for bugs and the roadmap.
+Use the [fork’s issues](https://github.com/nodeless-dev/HolyArrs/issues) for Docker, Ruddarr and Streamyfin compatibility. The [HolyArrs Community](https://community.holyarrs.com) covers the official project.
 
 ## Send your first pull request
 
@@ -26,11 +26,8 @@ Questions and ideas go to the [HolyArrs Community](https://community.holyarrs.co
 
 5. If you changed a page, run its end-to-end project, for example `npm --prefix app/frontend run e2e -- --project=movies`.
 6. Open the pull request. Link the issue, say what changed and how you tested it, and add or update tests for the change.
-7. On your first pull request, a bot asks you to sign the contributor licence agreement. Reply with the one sentence it asks for.
 
-:::note
-You keep the copyright to your work. The agreement lets HolyArrs be offered under the AGPL-3.0 and under a commercial licence. Anything merged stays available under the AGPL-3.0 too. The text is in `.github/CLA.md`.
-:::
+Contributions to this fork remain under the [AGPL-3.0 licence](../../LICENSE).
 
 ## Choices
 
@@ -77,20 +74,9 @@ Tests check these rules, so a wrong import fails the build. The full list and th
 
 </details>
 
-<details class="ha-more"><summary>What CI runs</summary>
+## Continuous integration
 
-| Job | Runs |
-|---|---|
-| Web | `check`, `lint`, `test`, `build` and the end-to-end suite |
-| Go | `go build`, `go vet` and `go test -timeout 60m ./...` on `amd64` and `arm64`, natively and under emulation |
-| Race | `go test -race ./...` |
-| Contract | The `openapi.json` match, scope checks on every route, the Downloader suite |
-| Fault and scale | Crash, slow write, bad outside service and memory runs |
-| Image | A development image builds, starts and reports its version |
-
-Details of the long runs are in [Testing](testing.md#for-experts).
-
-</details>
+The fork builds the Docker ZIP, runs the compatibility tests and starts the packaged image on a GitHub runner. CodeQL checks the Go code.
 
 ## Related
 

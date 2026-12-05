@@ -482,7 +482,7 @@ func (a *Web) DownloadsView(w http.ResponseWriter, r *http.Request) {
 		if why, ok := refused[d.ID]; ok {
 			row.Phase, row.RefusedWhy = "import_refused", why
 			if manage {
-				row.ImportFolder = a.importer().ReviewFolder(ctx, d.ID)
+				row.ImportFolder = a.ReviewImporter().ReviewFolder(ctx, d.ID)
 			}
 		}
 		pendingFiles := row.Phase == "needs_a_decision" && waitingForFiles(d, slots)

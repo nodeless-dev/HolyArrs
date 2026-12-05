@@ -356,6 +356,19 @@ func TestPhoneTitleCalls(t *testing.T) {
 	if st, b := r.call("radarr", "GET", "moviefile?movieFileIds=999999", ""); st != 200 || strings.TrimSpace(string(b)) != "[]" {
 		t.Fatalf("unknown file ids: %d %s", st, b)
 	}
+	subtitle := r.exec(`INSERT INTO files (created_at, created_by, updated_at, updated_by, version_id, relative_path, added_at, origin, placed_by, role, parent_file_id)
+		SELECT ?, '{}', ?, '{}', version_id, 'Lab Movie (2001)/Lab.Movie.en.srt', ?, 'imported', 'move', 'subtitle', id FROM files WHERE id = ?`, pinStamp, pinStamp, pinStamp, file)
+	st, b = r.call("radarr", "GET", "extrafile?movieId="+itoa(movie), "")
+	var extras []struct {
+		ID, MovieID        int64
+		Type, RelativePath string
+	}
+	if st != 200 || json.Unmarshal(b, &extras) != nil || len(extras) != 1 || extras[0].ID != subtitle || extras[0].MovieID != movie || extras[0].Type != "subtitle" || !strings.HasSuffix(extras[0].RelativePath, "Lab.Movie.en.srt") {
+		t.Fatalf("movie extra files: %d %s", st, b)
+	}
+	if st, _ := r.call("radarr", "DELETE", "moviefile/"+itoa(file), ""); st != 403 {
+		t.Fatalf("delete with file deletion disabled: %d", st)
+	}
 }
 
 // recordEvents stores a grab and an import of the show's first episode

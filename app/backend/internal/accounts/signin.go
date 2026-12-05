@@ -202,6 +202,10 @@ func (a *Auth) startSessionIn(w http.ResponseWriter, r *http.Request, userID int
 	}
 	a.setCookie(w, r, tok, int(AbsoluteTimeout.Seconds()))
 	a.event(r, domain.Actor{Kind: "user", ID: userID}, "signed_in", name+" signed in", map[string]any{"name": name, "method": method})
+	if seerrSignIn(r.URL.Path) {
+		a.seerrSignedIn(w, r, userID, name, csrf)
+		return
+	}
 	writeJSON(w, code, map[string]string{"name": name, "csrf": csrf})
 }
 
@@ -261,7 +265,11 @@ func (a *Auth) session(w http.ResponseWriter, r *http.Request) (webserver.Caller
 			return retireSession(r.Context(), tx, database.FormatTime(grace), t, h)
 		})
 		if err == nil {
-			a.setCookie(w, r, tok, int(abs.Sub(now).Seconds()))
+			maxAge := int(abs.Sub(now).Seconds())
+			a.setCookie(w, r, tok, maxAge)
+			if seerrPath(r.URL.Path) {
+				a.setSeerrCSRF(w, r, who.CSRF, maxAge)
+			}
 		}
 	case now.Sub(parseTime(seen)) > touchEvery:
 		_ = a.s.WriteCore(r.Context(), func(tx *sql.Tx) error {

@@ -19,6 +19,7 @@ var errOwnerExists = errors.New("owner exists")
 var errNoLocalSignIn = errors.New("signs in only through an outside account")
 
 type creds struct {
+	Username string `json:"username"`
 	Name     string `json:"name"`
 	Password string `json:"password"`
 	Code     string `json:"code,omitempty"` // ignored; first run needs no code
@@ -77,6 +78,9 @@ func readCreds(w http.ResponseWriter, r *http.Request) (creds, bool) {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&c); err != nil {
 		fail(w, http.StatusBadRequest, `send {"name": "...", "password": "..."}`)
 		return c, false
+	}
+	if r.URL.Path == SeerrLoginPath {
+		c.Name = c.Username
 	}
 	c.Name = strings.TrimSpace(c.Name)
 	return c, true

@@ -9,6 +9,41 @@ Set up each app that talks to HolyArrs as Sonarr or Radarr. First turn the featu
 
 Every app uses the Sonarr-side key on `/sonarr` and the Radarr-side key on `/radarr`. Under a URL base, put it in front: `/holyarrs/sonarr`.
 
+## Ruddarr
+
+Add two instances in Ruddarr. Use `https://your-server/sonarr` for Sonarr and
+`https://your-server/radarr` for Radarr, with the matching keys from
+**Settings > API**. If HolyArrs runs at `/holyarrs`, put that prefix before
+`/sonarr` and `/radarr`. Use the server URL up to the app name, because
+Ruddarr appends `/api/v3`.
+
+HolyArrs lists its Pick rules as quality profiles and its Library folders as root
+folders. The fork also lists Radarr's movie sidecar files and supports looking
+up Sonarr episode files by ID. Deleting a movie file or episode files
+requires **Let these apps delete files** and follows the Library’s file
+protection and holding-folder rules.
+
+## Streamyfin using the fork's Seerr API
+
+In Streamyfin's Seerr integration, use `https://your-server/seer`
+(or `https://your-server/holyarrs/seer` under that URL base). Enable Jellyfin
+sign-in in HolyArrs and sign in with the Jellyfin username and password.
+HolyArrs applies its existing Jellyfin join rules, permissions, quotas, and
+approval settings.
+
+This adapter covers discovery, title and season details, and movie and series
+requests. Sign in with Jellyfin credentials or use Quick Connect if Jellyfin
+has it enabled. A HolyArrs API key can be used for the same linked account.
+Give it read and write scopes if the app should also submit requests and use
+a session through HolyArrs for accounts that require two-factor sign-in.
+Seerr administration routes remain outside the adapter's scope.
+
+The fork uses the official 1.3.27 configuration and database schema. For Docker,
+build the image with the repository's `deploy/Dockerfile` and use the same
+config volume, media mounts and environment as the original container. Set
+`HOLYARRS_UPDATES=off` if you want to keep running the fork's binary, since
+the built-in updater uses the official releases.
+
 ## Seerr or Overseerr
 
 1. In Seerr, open **Settings > Services**.

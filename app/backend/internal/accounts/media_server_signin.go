@@ -16,6 +16,19 @@ type mediaMe struct {
 	Limited bool
 }
 
+type mediaAuthentication struct {
+	User struct {
+		ID     string `json:"Id"`
+		Name   string `json:"Name"`
+		Policy struct {
+			IsDisabled bool `json:"IsDisabled"`
+			// Set when the server limits what this person may watch.
+			MaxParentalRating *int `json:"MaxParentalRating"`
+		} `json:"Policy"`
+	} `json:"User"`
+	AccessToken string `json:"AccessToken"`
+}
+
 func (a *Auth) mediaServerLogin(w http.ResponseWriter, r *http.Request) {
 	kind := r.PathValue("kind")
 	v, ok := a.mediaWay(w, r, kind)
@@ -86,18 +99,7 @@ func (a *Auth) checkMediaServer(w http.ResponseWriter, r *http.Request, kind str
 	}
 	authz := fmt.Sprintf(`MediaBrowser Client="%s", Device="%s", DeviceId="%s", Version="1"`, product, product, a.clientID(ctx))
 	hdr := map[string]string{"Authorization": authz, "X-Emby-Authorization": authz}
-	var got struct {
-		User struct {
-			ID     string `json:"Id"`
-			Name   string `json:"Name"`
-			Policy struct {
-				IsDisabled bool `json:"IsDisabled"`
-				// Set when the server limits what this person may watch.
-				MaxParentalRating *int `json:"MaxParentalRating"`
-			} `json:"Policy"`
-		} `json:"User"`
-		AccessToken string `json:"AccessToken"`
-	}
+	var got mediaAuthentication
 	var refusal []byte
 	code, err := a.serverFetch(ctx, http.MethodPost, v.URL+"/Users/AuthenticateByName", hdr, map[string]string{"Username": c.Name, "Pw": c.Password}, keepRefusal{&got, &refusal})
 	if err != nil {

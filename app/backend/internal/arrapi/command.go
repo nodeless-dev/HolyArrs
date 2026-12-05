@@ -66,7 +66,12 @@ func (h *handler) command(w http.ResponseWriter, r *http.Request) {
 		refuse(w, failure{PropertyName: "Name", ErrorMessage: "send the command's name", AttemptedValue: in.Name})
 		return
 	}
-	name, ok := commandNames[h.side][strings.ToLower(strings.TrimSpace(strings.TrimSuffix(in.Name, "Command")))]
+	key := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(in.Name, "Command")))
+	if key == "manualimport" {
+		h.manualImport(w, r, raw)
+		return
+	}
+	name, ok := commandNames[h.side][key]
 	if !ok {
 		// The old apps fail on an unknown name instead of a clean 400. No
 		// client depends on that, so a 400 is safe.

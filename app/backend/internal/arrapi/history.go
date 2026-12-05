@@ -349,10 +349,10 @@ func (h *handler) customFilters(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, []any{})
 }
 
-// episodeFiles lists the main-Version files of a show's episodes. It
-// needs seriesId.
+// episodeFiles lists files of a show's main Version, or files by id.
 func (h *handler) episodeFiles(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	ids := idsParam(r, "episodeFileIds")
 	var eps []episode
 	var err error
 	switch {
@@ -362,16 +362,57 @@ func (h *handler) episodeFiles(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			eps, err = h.episodesWhere(ctx, "title_id = ?", t.ID)
 		}
+	case len(ids) > 0:
+		eps, err = h.episodesForFiles(ctx, ids)
 	default:
-		message(w, http.StatusBadRequest, "send seriesId")
+		message(w, http.StatusBadRequest, "send seriesId or episodeFileIds")
 		return
-	}
-	if err == nil {
-		err = h.withFiles(ctx, eps)
 	}
 	if err != nil {
 		internalError(w, err)
 		return
+	}
+	out, err := h.episodeFilesOf(ctx, eps, ids)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (h *handler) episodeFile(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	ids := []int64{id}
+	eps, err := h.episodesForFiles(ctx, ids)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	out, err := h.episodeFilesOf(ctx, eps, ids)
+	switch {
+	case err != nil:
+		internalError(w, err)
+	case len(out) == 0:
+		notFound(w)
+	default:
+		writeJSON(w, http.StatusOK, out[0])
+	}
+}
+
+func (h *handler) episodesForFiles(ctx context.Context, ids []int64) ([]episode, error) {
+	return h.episodesWhere(ctx, "id IN (SELECT item_id FROM slots WHERE file_id IN "+idList(ids)+")")
+}
+
+func (h *handler) episodeFilesOf(ctx context.Context, eps []episode, ids []int64) ([]mediaFile, error) {
+	if len(ids) > 0 {
+		eps = slices.DeleteFunc(eps, func(e episode) bool { return !slices.Contains(ids, e.EpisodeFileID) })
+	}
+	if err := h.withFiles(ctx, eps); err != nil {
+		return nil, err
 	}
 	out := []mediaFile{}
 	seen := map[int64]bool{}
@@ -380,12 +421,7 @@ func (h *handler) episodeFiles(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		seen[e.EpisodeFile.ID] = true
-		f := *e.EpisodeFile
-		f.SeriesID = e.SeriesID
-		if f.SeasonNumber == nil {
-			f.SeasonNumber = ptr(e.SeasonNumber)
-		}
-		out = append(out, f)
+		out = append(out, *e.EpisodeFile)
 	}
-	writeJSON(w, http.StatusOK, out)
+	return out, nil
 }

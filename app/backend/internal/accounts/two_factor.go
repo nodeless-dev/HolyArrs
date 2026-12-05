@@ -110,6 +110,10 @@ func (a *Auth) passedPlace(w http.ResponseWriter, r *http.Request, userID int64,
 		a.startSessionAs(w, r, userID, name, http.StatusOK, method)
 		return
 	}
+	if seerrSignIn(r.URL.Path) {
+		fail(w, http.StatusForbidden, "This account requires two-factor sign-in. Sign in through HolyArrs.")
+		return
+	}
 	t := token(32)
 	now := a.now()
 	a.mu.Lock()

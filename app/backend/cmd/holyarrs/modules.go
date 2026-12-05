@@ -23,6 +23,7 @@ func (a *handlers) ModuleRoutes(rt *webserver.Router) {
 	a.sourceHandlers().Routes(rt)
 	a.migrateHandlers().Routes(rt)
 	a.arr().Routes(rt)
+	a.seerrRoutes(rt)
 	if startup.FeatureOn(startup.AIApps) {
 		a.ai.Routes(rt)
 	}
@@ -107,7 +108,7 @@ func (a *handlers) arr() *arrapi.Handlers {
 	return &arrapi.Handlers{
 		Deps: arrapi.Deps{Store: a.s.Store, Library: a.s.Library, Metadata: a.s.Metadata, Queue: a.s.Queue,
 			Picture: a.oldAppPicture, Secrets: a.s.Secrets, SourceSaved: a.publishSource, SourceRemoved: a.forgetSource,
-			Search: a.s.Search, Downloads: a.downloadsManager},
+			Search: a.s.Search, Downloads: a.downloadsManager, ReviewImporter: a.dl.ReviewImporter},
 		Auth: a.s.Auth,
 	}
 }

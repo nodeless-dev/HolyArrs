@@ -24,3 +24,8 @@ releases/out/
 
 # Python caches
 __pycache__/
+
+# Generated release archives and macOS Finder metadata.
+/releases/
+/holyarrs-compat-*-docker.zip
+.DS_Store

@@ -679,6 +679,15 @@ var RoutePerms = map[string]webserver.Perm{
 	"POST /api/v1/schedules/{kind}/run": webserver.PermManageLibrary,
 	"PUT /api/v1/schedules/{kind}":      webserver.PermSettings,
 
+	"GET " + SeerrJellyfinUserPath:     webserver.NeedSignedIn,
+	"GET /seer/api/v1/status":          webserver.NeedPublic,
+	"GET /seer/api/v1/settings/public": webserver.NeedPublic,
+	"POST " + SeerrQuickStartPath:      webserver.NeedPublic,
+	"POST " + SeerrQuickFinishPath:     webserver.NeedPublic,
+	"POST " + SeerrLoginPath:           webserver.NeedPublic,
+	"GET /seer/api/v1/":                webserver.NeedSignedIn,
+	"POST /seer/api/v1/":               webserver.NeedSignedIn,
+
 	// The arr API: one row per method on each prefix;
 	// every route behind them reads or changes the Library.
 	"GET /sonarr/":    webserver.PermManageLibrary,
@@ -788,7 +797,7 @@ func Gate(m *http.ServeMux) http.Handler {
 			return
 		}
 		if !who.Has(need) {
-			if r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/live" && ArrSide(r.URL.Path) == "" {
+			if r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/live" && ArrSide(r.URL.Path) == "" && !seerrPath(r.URL.Path) {
 				http.Redirect(w, r, "/", http.StatusSeeOther)
 				return
 			}

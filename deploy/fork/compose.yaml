@@ -1,0 +1,18 @@
+name: holyarrs
+services:
+  holyarrs:
+    image: holyarrs-compat:@VERSION@
+    container_name: holyarrs
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=America/New_York
+    volumes:
+      - /your/local/path:/config
+      - /path/to/movies:/movies #optional
+      - /path/to/tv:/tv #optional
+      - /path/to/music:/music #optional
+      - /path/to/downloads:/downloads #optional
+    ports:
+      - 6262:6262
+    restart: unless-stopped

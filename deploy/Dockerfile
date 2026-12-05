@@ -55,8 +55,8 @@ RUN mkdir -p /out/config /out/rootfs/tmp && chown 1000:1000 /out/config && chmod
 # with its own time zone database, RAR/7z/zip reader and healthcheck.
 FROM scratch
 ARG VERSION=dev
-LABEL org.opencontainers.image.title="HolyArrs" \
-      org.opencontainers.image.source="https://github.com/HolyArrs/HolyArrs" \
+LABEL org.opencontainers.image.title="HolyArrs Compatibility Fork" \
+      org.opencontainers.image.source="https://github.com/nodeless-dev/HolyArrs" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.version="$VERSION"
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt

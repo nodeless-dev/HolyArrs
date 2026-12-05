@@ -19,6 +19,7 @@ import (
 	"github.com/HolyArrs/holyarrs/app/backend/internal/core/jobs"
 	"github.com/HolyArrs/holyarrs/app/backend/internal/core/secrets"
 	"github.com/HolyArrs/holyarrs/app/backend/internal/downloads"
+	"github.com/HolyArrs/holyarrs/app/backend/internal/importer"
 	"github.com/HolyArrs/holyarrs/app/backend/internal/library"
 	"github.com/HolyArrs/holyarrs/app/backend/internal/metadata"
 	"github.com/HolyArrs/holyarrs/app/backend/internal/sources"
@@ -47,10 +48,11 @@ const bodyMax = 1 << 20
 
 // Deps holds what the adapter reads and calls.
 type Deps struct {
-	Store    *database.Store
-	Library  *library.Service
-	Metadata metadata.Provider
-	Queue    *jobs.Queue
+	ReviewImporter func() *importer.Importer
+	Store          *database.Store
+	Library        *library.Service
+	Metadata       metadata.Provider
+	Queue          *jobs.Queue
 	// DeleteFiles reports whether a delete from an app may take the files
 	// too. It is a setting and off by default. Nil never takes files.
 	DeleteFiles func(context.Context) bool
@@ -114,6 +116,9 @@ func Sonarr(d Deps) http.Handler {
 	mux.HandleFunc("POST /seasonpass", h.seasonPass)
 	mux.HandleFunc("GET /episode", h.listEpisodes)
 	mux.HandleFunc("GET /episodefile", h.episodeFiles)
+	mux.HandleFunc("GET /episodefile/{id}", h.episodeFile)
+	mux.HandleFunc("DELETE /episodefile/{id}", h.deleteEpisodeFile)
+	mux.HandleFunc("DELETE /episodefile/bulk", h.deleteEpisodeFilesBulk)
 	mux.HandleFunc("PUT /episode/monitor", h.monitorEpisodes)
 	mux.HandleFunc("GET /episode/{id}", h.getEpisode)
 	mux.HandleFunc("PUT /episode/{id}", h.putEpisode)
@@ -144,6 +149,8 @@ func Radarr(d Deps) http.Handler {
 	mux.HandleFunc("GET /history/movie", h.titleHistory)
 	mux.HandleFunc("GET /moviefile", h.movieFiles)
 	mux.HandleFunc("GET /moviefile/{id}", h.movieFile)
+	mux.HandleFunc("DELETE /moviefile/{id}", h.deleteMovieFile)
+	mux.HandleFunc("GET /extrafile", h.movieExtraFiles)
 	mux.HandleFunc("GET /calendar", h.calendarMovies)
 	return h.serve(mux)
 }
@@ -190,6 +197,7 @@ func (h *handler) common(mux *http.ServeMux) {
 	mux.HandleFunc("GET /tag/detail", h.tagDetail)
 	mux.HandleFunc("GET /tag/{id}", h.getTag)
 	mux.HandleFunc("GET /queue", h.queue)
+	mux.HandleFunc("GET /manualimport", h.manualImportFiles)
 	mux.HandleFunc("GET /history", h.history)
 	mux.HandleFunc("GET /diskspace", h.diskSpace)
 	mux.HandleFunc("GET /customfilter", h.customFilters)

@@ -201,7 +201,10 @@ func TestImportReviewFile(t *testing.T) {
 	if r, _ := im.ImportReviewFile(ctx, w.slotID+99, w.dlID, false, domain.System); r.Outcome == "placed" {
 		t.Fatalf("another slot: %+v", r)
 	}
-	r, err := im.ImportReviewFile(ctx, w.slotID, w.dlID, false, domain.System)
+	if r, err := im.ImportPickedReviewFile(ctx, w.slotID, w.dlID, "/wrong/file.mkv", domain.System); err != nil || r.Outcome == "placed" {
+		t.Fatalf("wrong file accepted: %+v %v", r, err)
+	}
+	r, err := im.ImportPickedReviewFile(ctx, w.slotID, w.dlID, im.ReviewFile(ctx, w.dlID), domain.System)
 	if err != nil || r.Outcome != "placed" {
 		t.Fatalf("review import %+v %v", r, err)
 	}

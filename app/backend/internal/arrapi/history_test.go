@@ -76,6 +76,12 @@ func TestPhoneAppLists(t *testing.T) {
 	if st != 200 || json.Unmarshal(b, &files) != nil || len(files) != 1 || files[0].ID != file || files[0].SeriesID != title || files[0].SeasonNumber != 1 {
 		t.Fatalf("episodefile: %d %s", st, b)
 	}
+	if st, b = r.get("episodefile/" + itoa(file)); st != 200 || !strings.Contains(string(b), `"seriesId":`+itoa(title)) {
+		t.Fatalf("single episode file: %d %s", st, b)
+	}
+	if st, b = r.get("episodefile?episodeFileIds=" + itoa(file)); st != 200 || json.Unmarshal(b, &files) != nil || len(files) != 1 || files[0].ID != file {
+		t.Fatalf("episode files by id: %d %s", st, b)
+	}
 	if st, _ = r.get("episodefile"); st != 400 {
 		t.Fatalf("episodefile without seriesId: %d", st)
 	}
