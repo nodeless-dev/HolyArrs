@@ -149,12 +149,12 @@ func historyLine(t *testing.T, s *Store) string {
 	return got
 }
 
-// TestUpgradeFromOlderSchemas opens folders made at three older schema
+// TestUpgradeFromOlderSchemas opens folders made at older schema
 // points with this build: every migration runs once, the data is kept,
 // one checked pre-update backup is written, and a second start runs none.
 func TestUpgradeFromOlderSchemas(t *testing.T) {
 	latest := latestMain(t)
-	for _, from := range []int{40, 90, mainBack(t, 1)} {
+	for _, from := range []int{40, 90, 175, mainBack(t, 1)} {
 		t.Run("from_"+strconv.Itoa(from), func(t *testing.T) {
 			dir := oldFolder(t, from)
 			updating := 0
@@ -207,6 +207,23 @@ func TestUpgradeFromOlderSchemas(t *testing.T) {
 			}
 			checkKept(t, s.main.db, "restart")
 		})
+	}
+}
+
+func TestOpenHolyArrs1328Configuration(t *testing.T) {
+	const officialSchema = 184
+	dir := oldFolder(t, officialSchema)
+	s, err := Open(dir, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if v, err := s.Version(); err != nil || v != latestMain(t) {
+		t.Fatalf("reopened schema = %d, err = %v", v, err)
+	}
+	checkKept(t, s.main.db, "official 1.3.28 config")
+	if h := historyLine(t, s); h != "Arrival sent to qBit" {
+		t.Fatalf("history %q", h)
 	}
 }
 

@@ -55,6 +55,10 @@ jobs:
           go test ./app/backend/internal/updates -run '^TestForkReleaseFeed' -count=1
           npm --prefix app/frontend run test -- src/lib/updates/update-notice.test.ts
 
+      - name: Test official configuration compatibility
+        run: |
+          go test ./app/backend/internal/core/database -run '^Test(UpgradeFromOlderSchemas|OpenHolyArrs1328Configuration|MediaServersKeptBySiloMigration|UserLinksKeptBySiloMigration)$' -count=1
+
       - name: Test the packaged Dockerfile
         run: |
           cd "$RUNNER_TEMP/holyarrs-release"

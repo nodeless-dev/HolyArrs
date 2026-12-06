@@ -41,7 +41,7 @@ HolyArrs cannot change its own image, so you run the older image and HolyArrs pu
 Anything changed after the update, such as new titles, settings and history, is not in the pre-update backup.
 :::
 
-1. Change the image tag in your compose file (or `docker run`) to the older one, using the image reference from the older release. Fork versions starting with 2.1.0 use `ghcr.io/nodeless-dev/holyarrs:<version>`.
+1. Change the image tag in your compose file (or `docker run`) to the older one, using the image reference from the older release. Fork versions starting with 2.2.0 use `ghcr.io/nodeless-dev/holyarrs:<version>`.
 2. Run `docker compose up -d`.
 3. If the update did not change the data, the older version starts. You are done.
 4. Otherwise the older version shows a page instead of the app. Select **Put back the data from before the update**.
