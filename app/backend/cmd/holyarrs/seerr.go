@@ -18,7 +18,22 @@ func (a *handlers) seerrRoutes(rt *webserver.Router) {
 	})
 	rt.Get(seerrAPI+"/settings/public", webserver.NeedPublic, func(w http.ResponseWriter, _ *http.Request) {
 		webserver.WriteJSON(w, http.StatusOK, map[string]any{"initialized": true, "applicationTitle": "HolyArrs",
-			"mediaServerType": 2, "cacheImages": false, "partialRequestsEnabled": true})
+			"mediaServerType": 2, "cacheImages": true, "partialRequestsEnabled": true})
+	})
+	rt.Get(accounts.SeerrImagePath, webserver.NeedPublic, func(w http.ResponseWriter, r *http.Request) {
+		// Normalize the portrait crops used by the Seerr client to the
+		// existing TMDB cache sizes. Only that cache can construct a URL.
+		switch r.PathValue("size") {
+		case "w300_and_h450_face":
+			r.SetPathValue("size", "w342")
+		case "w600_and_h900_bestv2", "w600_and_h600_bestv2":
+			r.SetPathValue("size", "w500")
+		case "w710_and_h400_multi_faces":
+			r.SetPathValue("size", "w780")
+		case "w1000_and_h450_multi_faces", "w1920_and_h800_multi_faces":
+			r.SetPathValue("size", "w1280")
+		}
+		a.tmdbArtwork(w, r)
 	})
 	rt.Post(accounts.SeerrLoginPath, webserver.NeedPublic, a.s.Auth.SeerrLogin)
 	rt.Post(accounts.SeerrQuickStartPath, webserver.NeedPublic, a.s.Auth.SeerrQuickStart)

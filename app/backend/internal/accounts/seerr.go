@@ -13,6 +13,8 @@ const (
 	SeerrLoginPath        = "/seer/api/v1/auth/jellyfin"
 	SeerrQuickStartPath   = SeerrLoginPath + "/quickconnect/initiate"
 	SeerrQuickFinishPath  = SeerrLoginPath + "/quickconnect/authenticate"
+	SeerrImagePrefix      = "/seer/imageproxy/tmdb/t/p/"
+	SeerrImagePath        = SeerrImagePrefix + "{size}/{file}"
 	SeerrJellyfinUserPath = "/seer/api/v1/user/jellyfin/{jellyfinID}"
 )
 

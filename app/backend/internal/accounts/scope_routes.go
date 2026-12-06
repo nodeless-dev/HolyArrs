@@ -12,6 +12,7 @@ import (
 var RouteScopes = map[string]string{
 	// Seerr honors the key scope and the permissions of its owner.
 	"GET " + SeerrJellyfinUserPath:                   webserver.ScopeRead,
+	"GET " + SeerrImagePath:                          webserver.ScopeAdmin,
 	"GET /seer/api/v1/":                              webserver.ScopeRead,
 	"GET /seer/api/v1/settings/public":               webserver.ScopeAdmin,
 	"GET /seer/api/v1/status":                        webserver.ScopeAdmin,

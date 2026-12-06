@@ -9,6 +9,7 @@ import (
 
 	"github.com/HolyArrs/holyarrs/app/backend/internal/core/webserver"
 	"github.com/HolyArrs/holyarrs/app/backend/internal/library"
+	"github.com/HolyArrs/holyarrs/app/backend/internal/mediafiles"
 	"github.com/HolyArrs/holyarrs/app/backend/internal/metadata"
 	"github.com/HolyArrs/holyarrs/app/backend/internal/requests"
 )
@@ -226,6 +227,12 @@ func (h *Handlers) seerrTitle(w http.ResponseWriter, r *http.Request, kind strin
 	ctx := r.Context()
 	key := "details|" + kind + "|" + id
 	e, cached := h.Cache.Get(key)
+	if !cached || e.Details == nil {
+		if kept, ok := metadata.LoadKept[metadata.Details](ctx, h.Store, key); ok {
+			e, cached = Entry{At: kept.At, Details: &kept.V}, true
+			h.Cache.Put(key, e)
+		}
+	}
 	if !cached || e.Details == nil || time.Since(e.At) >= DetailsTTL(e) {
 		det, err := d.Details(ctx, kind, id)
 		if err != nil {
@@ -236,6 +243,7 @@ func (h *Handlers) seerrTitle(w http.ResponseWriter, r *http.Request, kind strin
 		} else {
 			e = Entry{At: time.Now(), Details: &det}
 			h.Cache.Put(key, e)
+			metadata.KeepOnDisk(ctx, h.Store, key, det)
 		}
 	}
 	if max := h.KidMax(r); max != "" {
@@ -269,7 +277,27 @@ func (h *Handlers) seerrDetails(kind string) http.HandlerFunc {
 			return
 		}
 		out["tagline"], out["status"], out["runtime"], out["voteAverage"], out["voteCount"] = d.Tagline, d.Status, d.RuntimeMinutes, d.Score, d.Votes
-		out["originalTitle"], out["originalName"], out["originalLanguage"] = d.OriginalTitle, d.OriginalTitle, d.OriginalLanguage
+		original := d.OriginalTitle
+		if original == "" {
+			original = d.Name
+		}
+		out["originalTitle"], out["originalName"], out["originalLanguage"] = original, original, d.OriginalLanguage
+		out["budget"], out["revenue"] = d.Budget, d.Revenue
+		// Streamyfin calls .some() and .find() on these properties even
+		// for movies and for titles whose metadata contains neither.
+		keywords := make([]map[string]any, 0, len(d.Keywords))
+		for _, name := range d.Keywords {
+			keyword := map[string]any{"name": name}
+			if id := d.KeywordIDs[name]; id > 0 {
+				keyword["id"] = id
+			}
+			keywords = append(keywords, keyword)
+		}
+		languages := []map[string]string{}
+		if d.OriginalLanguage != "" {
+			languages = append(languages, map[string]string{"iso_639_1": d.OriginalLanguage, "name": mediafiles.LanguageName(d.OriginalLanguage)})
+		}
+		out["keywords"], out["spokenLanguages"] = keywords, languages
 		if d.Dates != nil {
 			out["firstAirDate"], out["lastAirDate"], out["releaseDate"] = d.Dates.FirstAir, d.Dates.LastAir, d.Dates.Theaters
 		}

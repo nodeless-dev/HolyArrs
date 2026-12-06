@@ -35,6 +35,11 @@ type DetailSeason struct {
 	Year         int `json:"year,omitempty"`
 }
 
+type tmdbKeyword struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
 // Details is a movie or show looked up for its page, in the Library or not.
 type Details struct {
 	DiscoverItem
@@ -53,7 +58,8 @@ type Details struct {
 	Moods []string `json:"moods"`
 	// Keywords are the title's TMDB keyword names (the Explore strip's
 	// keyword taste, and the page's topic tags).
-	Keywords []string `json:"keywords,omitempty"`
+	Keywords   []string         `json:"keywords,omitempty"`
+	KeywordIDs map[string]int64 `json:"keyword_ids,omitempty"`
 	// ContentNotes are what the title shows that some people want to know
 	// before asking for it (nudity, a pet dying…), read from Keywords.
 	ContentNotes []string `json:"content_notes,omitempty"`
@@ -239,12 +245,8 @@ func (t *TMDB) Details(ctx context.Context, kind, tmdbID string) (Details, error
 			ProfilePath string `json:"profile_path"`
 		} `json:"created_by"`
 		Keywords *struct {
-			Keywords []struct {
-				Name string `json:"name"`
-			} `json:"keywords"` // movies
-			Results []struct {
-				Name string `json:"name"`
-			} `json:"results"` // shows
+			Keywords []tmdbKeyword `json:"keywords"` // movies
+			Results  []tmdbKeyword `json:"results"`  // shows
 		} `json:"keywords"`
 		Seasons []struct {
 			Number       int    `json:"season_number"`
@@ -367,11 +369,12 @@ func (t *TMDB) Details(ctx context.Context, kind, tmdbID string) (Details, error
 	}
 	var keywords []string
 	if raw.Keywords != nil {
-		for _, k := range raw.Keywords.Keywords {
+		d.KeywordIDs = map[string]int64{}
+		for _, k := range slices.Concat(raw.Keywords.Keywords, raw.Keywords.Results) {
 			keywords = append(keywords, k.Name)
-		}
-		for _, k := range raw.Keywords.Results {
-			keywords = append(keywords, k.Name)
+			if k.ID > 0 {
+				d.KeywordIDs[k.Name] = k.ID
+			}
 		}
 	}
 	d.Moods = Moods(keywords, d.Genres)

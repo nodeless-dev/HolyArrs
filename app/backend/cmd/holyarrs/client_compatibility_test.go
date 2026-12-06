@@ -8,9 +8,12 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/HolyArrs/holyarrs/app/backend/internal/library"
 	"github.com/HolyArrs/holyarrs/app/backend/internal/metadata"
 )
 
@@ -47,12 +50,20 @@ type seerrTestMetadata struct{ *metadata.Static }
 
 func (s seerrTestMetadata) Discover(_ context.Context, _, kind, _, _ string) ([]metadata.DiscoverItem, error) {
 	if kind == "movie" {
-		return []metadata.DiscoverItem{{TMDBID: "693134", Kind: "movie", Name: "Dune: Part Two"}}, nil
+		return []metadata.DiscoverItem{{TMDBID: "693134", Kind: "movie", Name: "Dune: Part Two", Poster: metadata.ImageBase + "/w342/dune.jpg"}}, nil
 	}
 	return nil, nil
 }
 
 func (s seerrTestMetadata) Details(_ context.Context, kind, id string) (metadata.Details, error) {
+	if kind == "movie" && id == "693134" {
+		return metadata.Details{
+			DiscoverItem: metadata.DiscoverItem{TMDBID: id, Kind: kind, Name: "Dune: Part Two",
+				Poster: metadata.ImageBase + "/w500/dune.jpg", Backdrop: metadata.ImageBase + "/w1280/dune-wide.jpg"},
+			Keywords: []string{"desert"}, KeywordIDs: map[string]int64{"desert": 18035},
+			OriginalLanguage: "en",
+		}, nil
+	}
 	if kind == "show" && id == "100" {
 		return metadata.Details{DiscoverItem: metadata.DiscoverItem{TMDBID: id, Kind: kind, Name: "Test show"},
 			Seasons: []metadata.DetailSeason{{Number: 1, EpisodeCount: 2}}}, nil
@@ -115,7 +126,25 @@ func TestStreamyfinSeerrFlow(t *testing.T) {
 	}
 
 	check("GET", "/status", "", 200)
-	check("GET", "/settings/public", "", 200)
+	_, settingsJSON := check("GET", "/settings/public", "", 200)
+	if !strings.Contains(settingsJSON, `"cacheImages":true`) {
+		t.Fatalf("Seerr image cache not advertised: %s", settingsJSON)
+	}
+	for _, size := range []string{"w342", "w1280"} {
+		image := library.ArtworkName(metadata.ImageBase + "/" + size + "/dune.jpg")
+		if err := os.WriteFile(filepath.Join(f.art.Dir, image), []byte("poster"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, size := range []string{"w300_and_h450_face", "w1000_and_h450_multi_faces"} {
+		code, headers, body := f.call(http.DefaultClient, "", "GET", "/seer/imageproxy/tmdb/t/p/"+size+"/dune.jpg", "")
+		if code != 200 || headers.Get("Content-Type") != "image/jpeg" || body != "poster" {
+			t.Fatalf("anonymous image %s: %d %q %q", size, code, headers.Get("Content-Type"), body)
+		}
+	}
+	if code, _, _ := f.call(http.DefaultClient, "", "GET", "/seer/imageproxy/tmdb/t/p/w342/dune.exe", ""); code != 404 {
+		t.Fatalf("unsupported artwork type: %d", code)
+	}
 	check("GET", "/request", "", 401)
 	check("POST", "/auth/jellyfin", `{"username":"viewer","password":"wrong"}`, 401)
 	h, body := check("POST", "/auth/jellyfin", `{"username":"viewer","password":"jellyfin password"}`, 200)
@@ -146,6 +175,24 @@ func TestStreamyfinSeerrFlow(t *testing.T) {
 		if _, result := check("GET", tc.path, "", 200); !strings.Contains(result, tc.match) {
 			t.Fatalf("%s: need %s in %s", tc.path, tc.match, result)
 		}
+	}
+	_, movie := check("GET", "/movie/693134", "", 200)
+	var details struct {
+		PosterPath      string
+		Keywords        []struct{ ID int64 }
+		SpokenLanguages []struct {
+			ISO string `json:"iso_639_1"`
+		}
+	}
+	if err := json.Unmarshal([]byte(movie), &details); err != nil ||
+		details.PosterPath != "/dune.jpg" ||
+		len(details.Keywords) != 1 || details.Keywords[0].ID != 18035 ||
+		len(details.SpokenLanguages) != 1 || details.SpokenLanguages[0].ISO != "en" {
+		t.Fatalf("Streamyfin movie details: %s (%v)", movie, err)
+	}
+	_, series := check("GET", "/tv/100", "", 200)
+	if !strings.Contains(series, `"keywords":[]`) || !strings.Contains(series, `"spokenLanguages":[]`) {
+		t.Fatalf("Streamyfin needs arrays even with no metadata: %s", series)
 	}
 	check("GET", fmt.Sprintf("/user/%d/quota", user.ID), "", 200)
 

@@ -680,6 +680,7 @@ var RoutePerms = map[string]webserver.Perm{
 	"PUT /api/v1/schedules/{kind}":      webserver.PermSettings,
 
 	"GET " + SeerrJellyfinUserPath:     webserver.NeedSignedIn,
+	"GET " + SeerrImagePath:            webserver.NeedPublic,
 	"GET /seer/api/v1/status":          webserver.NeedPublic,
 	"GET /seer/api/v1/settings/public": webserver.NeedPublic,
 	"POST " + SeerrQuickStartPath:      webserver.NeedPublic,

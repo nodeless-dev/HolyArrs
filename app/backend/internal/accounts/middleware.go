@@ -162,6 +162,13 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 
 // public routes need no sign-in.
 func public(r *http.Request) bool {
+	// Native clients load public TMDB images without an API key or session.
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && strings.HasPrefix(r.URL.Path, SeerrImagePrefix) {
+		tail := strings.TrimPrefix(r.URL.Path, SeerrImagePrefix)
+		if strings.Count(tail, "/") == 1 && !strings.Contains(tail, "..") {
+			return true
+		}
+	}
 	switch r.Method + " " + r.URL.Path {
 	case "GET /seer/api/v1/status", "HEAD /seer/api/v1/status", "GET /seer/api/v1/settings/public", "HEAD /seer/api/v1/settings/public", "POST " + SeerrLoginPath, "POST " + SeerrQuickStartPath, "POST " + SeerrQuickFinishPath:
 		return true

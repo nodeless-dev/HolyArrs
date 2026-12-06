@@ -542,6 +542,7 @@
   "GET /seer/api/v1/settings/public",
   "GET /seer/api/v1/status",
   "GET /seer/api/v1/user/jellyfin/{jellyfinID}",
+  "GET /seer/imageproxy/tmdb/t/p/{size}/{file}",
   "GET /sonarr/",
   "POST /api/v1/alerts",
   "POST /api/v1/alerts/{id}/test",
