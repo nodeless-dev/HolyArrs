@@ -5,8 +5,6 @@ export type BackupRow = { name: string; kind: string; created_at: string; detail
 
 export const PROJECT_REPO = 'nodeless-dev/HolyArrs';
 export const RELEASE_PAGES = `https://github.com/${PROJECT_REPO}/releases/`;
-// Image name shared by the release ZIP and Synology archives.
-export const IMAGE = 'holyarrs-compat';
 
 // Returns '' when the link is not a plain project release page, so the version shows as text.
 export function releaseLink(link: string | undefined): string {
@@ -32,6 +30,14 @@ export function goBackBackup(list: BackupRow[], version: string): BackupRow | nu
 
 export function imageTag(version: string): string {
 	return bare(version);
+}
+
+export function rollbackImage(version: string): string {
+	const tag = imageTag(version);
+	const [major, minor] = tag.split('.').map(Number);
+	if (major > 2 || (major === 2 && minor >= 1)) return `ghcr.io/nodeless-dev/holyarrs:${tag}`;
+	if (major === 2 || tag.includes('-compat.')) return `holyarrs-compat:${tag}`;
+	return `holyarrs/holyarrs:${tag}`;
 }
 
 /** Versions show as plain numbers (1.0.0), never v1.0.0. */

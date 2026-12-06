@@ -152,6 +152,19 @@ func TestTags_DeleteAndUsage(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), fmt.Sprintf(`"movieIds":[%d]`, movie)) || !strings.Contains(rec.Body.String(), `"movieIds":[]`) {
 		t.Fatalf("radarr detail: %d %s", rec.Code, rec.Body)
 	}
+	rec = serveGET(rad, fmt.Sprintf("/radarr/api/v3/tag/detail/%d", a))
+	var movieTag struct {
+		ID       int64
+		MovieIDs []int64
+	}
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &movieTag) != nil || movieTag.ID != a || !slices.Equal(movieTag.MovieIDs, []int64{movie}) {
+		t.Fatalf("radarr single tag detail: %d %s", rec.Code, rec.Body)
+	}
+	st, body = r.get(fmt.Sprintf("tag/detail/%d", b))
+	showTag := details[0]
+	if st != 200 || json.Unmarshal(body, &showTag) != nil || showTag.ID != b || !slices.Equal(showTag.SeriesIDs, []int64{show, other}) {
+		t.Fatalf("sonarr single tag detail: %d %s", st, body)
+	}
 	// The show list carries the tag ids.
 	st, body = r.get(fmt.Sprintf("series/%d", show))
 	var s struct{ Tags []int64 }

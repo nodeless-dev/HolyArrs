@@ -87,7 +87,16 @@ func (h *handler) folderKind() string {
 
 // rootFolders lists this side's Library folders.
 func (h *handler) rootFolders(w http.ResponseWriter, r *http.Request) {
-	fs, err := database.Select[mediafiles.LibraryFolder](r.Context(), h.Store.Read(), "library_folders", "kind = ? AND stand_in = 0 ORDER BY id", h.folderKind())
+	single := r.PathValue("id") != ""
+	where, args := "kind = ? AND stand_in = 0", []any{h.folderKind()}
+	if single {
+		id, ok := pathID(w, r)
+		if !ok {
+			return
+		}
+		where, args = where+" AND id = ?", append(args, id)
+	}
+	fs, err := database.Select[mediafiles.LibraryFolder](r.Context(), h.Store.Read(), "library_folders", where+" ORDER BY id", args...)
 	if err != nil {
 		internalError(w, err)
 		return
@@ -98,7 +107,15 @@ func (h *handler) rootFolders(w http.ResponseWriter, r *http.Request) {
 		if f.FreeSpace >= 0 {
 			v["freeSpace"] = f.FreeSpace
 		}
+		if single {
+			writeJSON(w, http.StatusOK, v)
+			return
+		}
 		out = append(out, v)
+	}
+	if single {
+		notFound(w)
+		return
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -213,12 +230,19 @@ func (h *handler) removeTag(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// tagDetail lists each tag with the ids of this side's titles that carry
-// it (shows on the Sonarr side, movies on the Radarr side). Removed titles
-// are left out.
+// tagDetail returns tags with the IDs of this side's active titles.
 func (h *handler) tagDetail(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	db := h.Store.Read()
+	single := r.PathValue("id") != ""
+	var id int64
+	if single {
+		var ok bool
+		id, ok = pathID(w, r)
+		if !ok {
+			return
+		}
+	}
 	tags, err := listTags(ctx, db)
 	if err != nil {
 		internalError(w, err)
@@ -233,10 +257,17 @@ func (h *handler) tagDetail(w http.ResponseWriter, r *http.Request) {
 	for _, l := range links {
 		ids = append(ids, l.titleID)
 	}
+	kind, key := "movie", "movieIds"
+	switch h.side {
+	case "sonarr":
+		kind, key = "show", "seriesIds"
+	case "lidarr":
+		kind, key = "artist", "artistIds"
+	}
 	live := map[int64]bool{}
 	if len(ids) > 0 {
 		slices.Sort(ids)
-		ts, err := database.Select[mediafiles.Title](ctx, db, "titles", "kind = ? AND state != 'removed' AND id IN "+idList(slices.Compact(ids)), h.folderKind())
+		ts, err := database.Select[mediafiles.Title](ctx, db, "titles", "kind = ? AND state != 'removed' AND id IN "+idList(slices.Compact(ids)), kind)
 		if err != nil {
 			internalError(w, err)
 			return
@@ -245,19 +276,27 @@ func (h *handler) tagDetail(w http.ResponseWriter, r *http.Request) {
 			live[t.ID] = true
 		}
 	}
-	key := "movieIds"
-	if h.side == "sonarr" {
-		key = "seriesIds"
-	}
 	out := make([]map[string]any, 0, len(tags))
 	for _, tg := range tags {
+		if single && tg.ID != id {
+			continue
+		}
 		on := []int64{}
 		for _, l := range links {
 			if l.tagID == tg.ID && live[l.titleID] {
 				on = append(on, l.titleID)
 			}
 		}
-		out = append(out, map[string]any{"id": tg.ID, "label": tg.Label, key: on})
+		detail := map[string]any{"id": tg.ID, "label": tg.Label, key: on}
+		if single {
+			writeJSON(w, http.StatusOK, detail)
+			return
+		}
+		out = append(out, detail)
+	}
+	if single {
+		notFound(w)
+		return
 	}
 	writeJSON(w, http.StatusOK, out)
 }

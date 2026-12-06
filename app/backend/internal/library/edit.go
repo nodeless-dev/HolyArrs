@@ -19,7 +19,10 @@ import (
 // errDryRun rolls back a dry-run edit after its changes were worked out.
 var errDryRun = errors.New("dry run")
 
-// TitleChange is an edit of a movie or a show. Nil fields stay as they
+// ErrMoveNeedsFiles means changing a Version's folder requires a file move.
+var ErrMoveNeedsFiles = errors.New("changing this Library folder requires moving its files")
+
+// TitleChange is an edit of a library title. Nil fields stay as they
 // are. The Release gate is for movies; the episode order and new seasons
 // are for shows. A show's details source is changed with SwitchSource.
 type TitleChange struct {
@@ -30,7 +33,10 @@ type TitleChange struct {
 	LibraryFolderID *int64  `json:"library_folder_id"`
 	EpisodeOrder    *string `json:"episode_order"`
 	NewSeasons      *string `json:"new_seasons"`
-	SeasonChoice    *string `json:"season_choice"`
+	NewAlbums       *string `json:"new_albums"`
+	// OnlyEmptyFolderChange refuses to repoint a Version that still owns files.
+	OnlyEmptyFolderChange bool    `json:"-"`
+	SeasonChoice          *string `json:"season_choice"`
 	// EpisodeGroupID picks one of the show's TMDB episode orders; "" goes
 	// back to TMDB's own numbering.
 	EpisodeGroupID *string `json:"episode_group_id"`
@@ -67,7 +73,7 @@ type EditResult struct {
 // better_wanted swap when needed, and the gate moves not_out_yet and wanted.
 // With dryRun nothing is saved. A Library folder change for a Version with
 // files only queues a dry-run move Job; the files move after approval.
-func (s *Service) Edit(ctx context.Context, titleID int64, c TitleChange, dryRun bool, by domain.Actor) (EditResult, error) {
+func (s *Service) Edit(ctx context.Context, titleID int64, c TitleChange, dryRun bool, by domain.Actor, then ...func(*sql.Tx) error) (EditResult, error) {
 	res := EditResult{DryRun: dryRun, SlotChanges: []SlotChange{}}
 	if c.ReleaseGate != nil && !ValidGate(*c.ReleaseGate) {
 		return res, ErrBadGate
@@ -80,6 +86,19 @@ func (s *Service) Edit(ctx context.Context, titleID int64, c TitleChange, dryRun
 		return res, err
 	}
 	show := cur.Kind == "show"
+	artist := cur.Kind == "artist"
+	movie := cur.Kind == "movie"
+	var newAlbums string
+	if c.NewAlbums != nil {
+		if !artist {
+			return res, ErrNotArtist
+		}
+		var ok bool
+		newAlbums, ok = newAlbumsPolicy(*c.NewAlbums)
+		if !ok {
+			return res, ErrBadNewAlbums
+		}
+	}
 	switch {
 	case show && (c.ReleaseGate != nil || c.GateDelayDays != nil):
 		return res, ErrMovieOnly
@@ -131,6 +150,9 @@ func (s *Service) Edit(ctx context.Context, titleID int64, c TitleChange, dryRun
 		if err := database.Get(ctx, tx, "titles", titleID, &t); err != nil {
 			return err
 		}
+		if artist && t.State == "removed" {
+			return database.ErrNotFound
+		}
 		if c.KeepUpToDate != nil {
 			// A title whose copies all live in look-only folders is never kept up to date.
 			if *c.KeepUpToDate && onlyLookOnly(ctx, tx, titleID) {
@@ -139,8 +161,8 @@ func (s *Service) Edit(ctx context.Context, titleID int64, c TitleChange, dryRun
 			t.KeepUpToDate = *c.KeepUpToDate
 			qs := []string{"UPDATE items SET keep_up_to_date = ? WHERE title_id = ?",
 				"UPDATE versions SET keep_up_to_date = ? WHERE title_id = ? AND library_folder_id NOT IN (SELECT id FROM library_folders WHERE look_only = 1)"}
-			if show {
-				// A show's seasons and episodes keep their own switches.
+			if show || artist {
+				// Seasons, episodes, albums and tracks keep their own switches.
 				qs = qs[1:]
 			}
 			for _, q := range qs {
@@ -160,6 +182,9 @@ func (s *Service) Edit(ctx context.Context, titleID int64, c TitleChange, dryRun
 		}
 		if c.NewSeasons != nil {
 			t.NewPartsPolicy = *c.NewSeasons
+		}
+		if c.NewAlbums != nil {
+			t.NewPartsPolicy = newAlbums
 		}
 		if c.SeasonChoice != nil {
 			t.SeasonChoice = c.SeasonChoice
@@ -200,7 +225,7 @@ func (s *Service) Edit(ctx context.Context, titleID int64, c TitleChange, dryRun
 		} else if t.Tags == nil {
 			t.Tags = []string{}
 		}
-		if !show {
+		if movie {
 			t.GateDriver, t.GateOpensAt = Gate(t.ReleaseGate, t.GateDelayDays, DatesOf(t))
 		}
 		if err := database.Update(tx, "titles", &t, by); err != nil {
@@ -233,6 +258,8 @@ func (s *Service) Edit(ctx context.Context, titleID int64, c TitleChange, dryRun
 						return err
 					}
 					res.FolderMoved = true
+				} else if c.OnlyEmptyFolderChange {
+					return ErrMoveNeedsFiles
 				} else {
 					needMove = true
 				}
@@ -243,7 +270,7 @@ func (s *Service) Edit(ctx context.Context, titleID int64, c TitleChange, dryRun
 			}
 			res.SlotChanges = append(res.SlotChanges, ch...)
 		}
-		if !show {
+		if movie {
 			opened, closed, err = applyGateTx(ctx, tx, t, now, by)
 			if err != nil {
 				return err
@@ -254,6 +281,11 @@ func (s *Service) Edit(ctx context.Context, titleID int64, c TitleChange, dryRun
 		}
 		for _, id := range closed {
 			res.SlotChanges = append(res.SlotChanges, SlotChange{SlotID: id, From: string(mediafiles.SlotWanted), To: string(mediafiles.SlotNotOutYet)})
+		}
+		for _, apply := range then {
+			if err := apply(tx); err != nil {
+				return err
+			}
 		}
 		if dryRun {
 			return errDryRun

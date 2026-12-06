@@ -1,7 +1,7 @@
 name: holyarrs
 services:
   holyarrs:
-    image: holyarrs-compat:@VERSION@
+    image: ghcr.io/nodeless-dev/holyarrs:@VERSION@
     container_name: holyarrs
     environment:
       - PUID=1000

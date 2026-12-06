@@ -169,14 +169,16 @@ func profileRow(ctx context.Context, q database.Querier, id int64) (pushedProfil
 
 // saveProfileRow stores or replaces the pushed profile of p.PickRulesID.
 func saveProfileRow(ctx context.Context, st *database.Store, p pushedProfile, by domain.Actor) error {
+	return st.Write(ctx, func(tx *sql.Tx) error { return saveProfileRowTx(tx, p, by) })
+}
+
+func saveProfileRowTx(tx *sql.Tx, p pushedProfile, by domain.Actor) error {
 	now, who := database.FormatTime(time.Now()), actorJSON(by)
 	notes, _ := json.Marshal(append([]string{}, p.Notes...))
-	return st.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO compat_profiles (pick_rules_id, side, name, body, notes, created_at, created_by, updated_at, updated_by)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT (pick_rules_id) DO UPDATE SET name = excluded.name, body = excluded.body, notes = excluded.notes,
-				updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-			p.PickRulesID, p.Side, p.Name, p.Body, string(notes), now, who, now, who)
-		return err
-	})
+	_, err := tx.Exec(`INSERT INTO compat_profiles (pick_rules_id, side, name, body, notes, created_at, created_by, updated_at, updated_by)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (pick_rules_id) DO UPDATE SET name = excluded.name, body = excluded.body, notes = excluded.notes,
+			updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
+		p.PickRulesID, p.Side, p.Name, p.Body, string(notes), now, who, now, who)
+	return err
 }

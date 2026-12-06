@@ -291,6 +291,17 @@ func (h *handler) queueDetails(w http.ResponseWriter, r *http.Request) {
 	if ids := idsParam(r, "episodeIds"); len(ids) > 0 && h.side == "sonarr" {
 		rows = slices.DeleteFunc(rows, func(q queueRow) bool { return !slices.Contains(ids, q.EpisodeID) })
 	}
+	if h.side == "lidarr" {
+		filters, err := lidarrQueryIDs(r, "artistId", "albumIds")
+		if err != nil {
+			message(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		artists, albums := filters["artistId"], filters["albumIds"]
+		rows = slices.DeleteFunc(rows, func(q queueRow) bool {
+			return len(artists) != 0 && q.ArtistID != artists[0] || len(albums) != 0 && !slices.Contains(albums, q.AlbumID)
+		})
+	}
 	if err := h.queueInclude(ctx, r, rows); err != nil {
 		internalError(w, err)
 		return
@@ -302,6 +313,26 @@ func (h *handler) queueDetails(w http.ResponseWriter, r *http.Request) {
 // to each queue row, as the old apps do when asked.
 func (h *handler) queueInclude(ctx context.Context, r *http.Request, rows []queueRow) error {
 	if len(rows) == 0 {
+		return nil
+	}
+	if h.side == "lidarr" {
+		var artistIDs, albumIDs []int64
+		for _, row := range rows {
+			if queryBool(r, "includeArtist") {
+				artistIDs = append(artistIDs, row.ArtistID)
+			}
+			if queryBool(r, "includeAlbum") {
+				albumIDs = append(albumIDs, row.AlbumID)
+			}
+		}
+		artists, albums, err := h.lidarrRelated(ctx, artistIDs, albumIDs)
+		if err != nil {
+			return err
+		}
+		for i := range rows {
+			rows[i].Artist = artists[rows[i].ArtistID]
+			rows[i].Album = albums[rows[i].AlbumID]
+		}
 		return nil
 	}
 	if queryBool(r, "includeSeries") && h.side == "sonarr" {

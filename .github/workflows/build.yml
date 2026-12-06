@@ -11,6 +11,10 @@ on:
         description: Package Synology images for amd64 and arm64
         type: boolean
         default: false
+      publish_image:
+        description: Push the tested release image to GitHub Container Registry
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -44,7 +48,7 @@ jobs:
       - name: Test client compatibility
         run: |
           go test ./app/backend/internal/{arrapi,accounts,discover,importer} ./app/backend/cmd/holyarrs \
-            -run 'Test(AddPluginFiles|EveryRouteMappedOrClosedForPlugins|EveryGETHasAnExplicitScope|StreamyfinSeerrFlow|RuddarrInstanceContract|LidarrAuthenticatedRoutes|LidarrLibraryReadsExistingMusic|LidarrLookupAndAddArtist|ImportReviewFile|PhoneDeleteEpisodeFiles|PhoneManualImport|EveryRouteHasAPermission)$'
+            -run 'Test(AddPluginFiles|EveryRouteMappedOrClosedForPlugins|EveryGETHasAnExplicitScope|StreamyfinSeerrFlow|Seerr(Plex)?AuthenticationCompatibility|OldAppServerTestFields|RuddarrInstanceContract|QualityProfileSchemaRoundTrip|Profiles_RollsBackWhenResourceSaveFails|LidarrAuthenticatedRoutes|LidarrLibraryReadsExistingMusic|LidarrLookupAndAddArtist|ImportReviewFile|PhoneDeleteEpisodeFiles|PhoneManualImport|EveryRouteHasAPermission)$'
 
       - name: Test release notifications
         run: |
@@ -76,7 +80,7 @@ jobs:
           cd "$RUNNER_TEMP/holyarrs-release"
           version="$(cat "$GITHUB_WORKSPACE/VERSION")"
           for arch in amd64 arm64; do
-            tag="holyarrs-compat:$version"
+            tag="$(docker compose -f docker/compose.yaml config --images)"
             filename="holyarrs-compat-$version-synology-$arch.tar"
             docker buildx build --platform "linux/$arch" --load --tag "$tag" docker
             test "$(docker image inspect "$tag" --format '{{.Architecture}}')" = "$arch"
@@ -86,7 +90,7 @@ jobs:
           done
 
       - name: Upload release files
-        if: inputs.synology
+        if: inputs.synology || inputs.publish_image
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: docker-release
@@ -96,3 +100,26 @@ jobs:
             ${{ runner.temp }}/holyarrs-release/*.sha256
           if-no-files-found: error
           compression-level: 0
+
+  publish-image:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_image && github.repository == 'nodeless-dev/HolyArrs'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download verified release files
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: docker-release
+      - name: Publish image for amd64 and arm64
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          sha256sum -c *.zip.sha256
+          unzip -q '*.zip' -d docker
+          tag="$(docker compose -f docker/compose.yaml config --images)"
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx create --use
+          docker buildx build --platform linux/amd64,linux/arm64 --tag "$tag" --push docker

@@ -180,25 +180,32 @@ func tagByID(ctx context.Context, q database.Lister, id int64) (tag, error) {
 // the tags on, remove takes them off, replace leaves exactly these tags.
 // Ids no tag has are skipped.
 func applyTags(ctx context.Context, st *database.Store, titleIDs, tagIDs []int64, mode string) error {
-	titles, _ := json.Marshal(titleIDs)
-	tags, _ := json.Marshal(tagIDs)
 	return st.Write(ctx, func(tx *sql.Tx) error {
-		if mode == "remove" || mode == "replace" {
-			q := "DELETE FROM compat_title_tags WHERE title_id IN (SELECT value FROM json_each(?))"
-			if mode == "remove" {
-				q += " AND tag_id IN (SELECT value FROM json_each(?))"
-			} else {
-				q += " AND tag_id NOT IN (SELECT value FROM json_each(?))"
-			}
-			if _, err := tx.Exec(q, string(titles), string(tags)); err != nil {
-				return err
-			}
-		}
-		if mode == "remove" {
-			return nil
-		}
-		_, err := tx.Exec(`INSERT OR IGNORE INTO compat_title_tags (tag_id, title_id)
-			SELECT t.id, s.value FROM compat_tags t, json_each(?) s WHERE t.id IN (SELECT value FROM json_each(?))`, string(titles), string(tags))
-		return err
+		return applyTagsTx(tx, titleIDs, tagIDs, mode)
 	})
+}
+
+func applyTagsTx(tx *sql.Tx, titleIDs, tagIDs []int64, mode string) error {
+	titles, _ := json.Marshal(titleIDs)
+	if len(tagIDs) == 0 {
+		tagIDs = []int64{}
+	}
+	tags, _ := json.Marshal(tagIDs)
+	if mode == "remove" || mode == "replace" {
+		q := "DELETE FROM compat_title_tags WHERE title_id IN (SELECT value FROM json_each(?))"
+		if mode == "remove" {
+			q += " AND tag_id IN (SELECT value FROM json_each(?))"
+		} else {
+			q += " AND tag_id NOT IN (SELECT value FROM json_each(?))"
+		}
+		if _, err := tx.Exec(q, string(titles), string(tags)); err != nil {
+			return err
+		}
+	}
+	if mode == "remove" {
+		return nil
+	}
+	_, err := tx.Exec(`INSERT OR IGNORE INTO compat_title_tags (tag_id, title_id)
+		SELECT t.id, s.value FROM compat_tags t, json_each(?) s WHERE t.id IN (SELECT value FROM json_each(?))`, string(titles), string(tags))
+	return err
 }

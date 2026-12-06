@@ -4,10 +4,65 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/HolyArrs/holyarrs/app/backend/internal/core/database"
+	"github.com/HolyArrs/holyarrs/app/backend/internal/library"
 	"github.com/HolyArrs/holyarrs/app/backend/internal/mediafiles"
 )
+
+const lidarrDefaultMetadataProfileID = 1
+
+// For Lidarr clients, the profile points to HolyArrs' existing music
+// defaults. Its ID is stable and requires no new stored settings.
+func (h *handler) lidarrMetadataProfile(w http.ResponseWriter, r *http.Request) {
+	single := r.PathValue("id") != ""
+	if single {
+		id, ok := pathID(w, r)
+		if !ok {
+			return
+		}
+		if id != lidarrDefaultMetadataProfileID {
+			notFound(w)
+			return
+		}
+	}
+	defaults, err := library.ReadMusicDefaults(r.Context(), h.Store.Read())
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	profile := lidarrMetadataProfileShape(defaults)
+	profile["id"] = lidarrDefaultMetadataProfileID
+	profile["name"] = "Default"
+	writeLidarrList(w, []map[string]any{profile}, single, nil)
+}
+
+func (h *handler) lidarrMetadataSchema(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, lidarrMetadataProfileShape(library.MusicDefaults{}))
+}
+
+func lidarrMetadataProfileShape(defaults library.MusicDefaults) map[string]any {
+	items := func(field string, names, allowed []string) []map[string]any {
+		out := make([]map[string]any, 0, len(names))
+		// Lidarr assigns zero-based type IDs in this order and returns
+		// the schema in descending order.
+		for i := len(names) - 1; i >= 0; i-- {
+			name := names[i]
+			out = append(out, map[string]any{
+				"id": 0, field: map[string]any{"id": i, "name": name},
+				"allowed": slices.Contains(allowed, strings.ToLower(name)),
+			})
+		}
+		return out
+	}
+	return map[string]any{
+		"id": 0, "name": nil,
+		"primaryAlbumTypes":   items("albumType", []string{"Album", "EP", "Single", "Broadcast", "Other"}, defaults.AlbumTypes),
+		"secondaryAlbumTypes": items("albumType", []string{"Studio", "Compilation", "Soundtrack", "Spokenword", "Interview", "Audiobook", "Live", "Remix", "DJ-mix", "Mixtape/Street", "Demo", "Audio drama"}, defaults.SecondaryTypes),
+		"releaseStatuses":     items("releaseStatus", []string{"Official", "Promotion", "Bootleg", "Pseudo-Release"}, defaults.ReleaseStatuses),
+	}
+}
 
 type lidarrQuality struct {
 	ID   int    `json:"id"`

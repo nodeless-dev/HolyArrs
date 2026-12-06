@@ -20,9 +20,9 @@ func (a *handlers) seerrRoutes(rt *webserver.Router) {
 	rt.Get(seerrAPI+"/status", webserver.NeedPublic, func(w http.ResponseWriter, _ *http.Request) {
 		webserver.WriteJSON(w, http.StatusOK, map[string]string{"version": "2.0.0", "commitTag": "holyarrs"})
 	})
-	rt.Get(seerrAPI+"/settings/public", webserver.NeedPublic, func(w http.ResponseWriter, _ *http.Request) {
+	rt.Get(seerrAPI+"/settings/public", webserver.NeedPublic, func(w http.ResponseWriter, r *http.Request) {
 		webserver.WriteJSON(w, http.StatusOK, map[string]any{"initialized": true, "applicationTitle": "HolyArrs",
-			"mediaServerType": 2, "cacheImages": true, "partialRequestsEnabled": true})
+			"mediaServerType": a.s.Auth.SeerrMediaServerType(r.Context()), "localLogin": true, "cacheImages": true, "partialRequestsEnabled": true})
 	})
 	rt.Get(accounts.SeerrImagePath, webserver.NeedPublic, func(w http.ResponseWriter, r *http.Request) {
 		// Normalize the portrait crops used by the Seerr client to the
@@ -45,7 +45,11 @@ func (a *handlers) seerrRoutes(rt *webserver.Router) {
 		a.tmdbArtwork(w, r)
 	})
 	rt.Post(accounts.SeerrLoginPath, webserver.NeedPublic, a.s.Auth.SeerrLogin)
+	rt.Post(accounts.SeerrLocalLoginPath, webserver.NeedPublic, a.s.Auth.SeerrLocalLogin)
+	rt.Post(accounts.SeerrPlexLoginPath, webserver.NeedPublic, a.s.Auth.SeerrPlexLogin)
+	rt.Post(accounts.SeerrLogoutPath, webserver.NeedSignedIn, a.s.Auth.SeerrLogout)
 	rt.Post(accounts.SeerrQuickStartPath, webserver.NeedPublic, a.s.Auth.SeerrQuickStart)
+	rt.Get(accounts.SeerrQuickCheckPath, webserver.NeedPublic, a.s.Auth.SeerrQuickCheck)
 	rt.Post(accounts.SeerrQuickFinishPath, webserver.NeedPublic, a.s.Auth.SeerrQuickFinish)
 
 	api := http.NewServeMux()
@@ -90,4 +94,5 @@ func (a *handlers) seerrRoutes(rt *webserver.Router) {
 	})
 	rt.Get(seerrAPI+"/", webserver.NeedSignedIn, handler)
 	rt.Post(seerrAPI+"/", webserver.NeedSignedIn, handler)
+	rt.Delete(seerrAPI+"/request/{id}", webserver.NeedSignedIn, handler)
 }

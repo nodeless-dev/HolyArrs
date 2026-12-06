@@ -684,10 +684,15 @@ var RoutePerms = map[string]webserver.Perm{
 	"GET /seer/api/v1/status":          webserver.NeedPublic,
 	"GET /seer/api/v1/settings/public": webserver.NeedPublic,
 	"POST " + SeerrQuickStartPath:      webserver.NeedPublic,
+	"GET " + SeerrQuickCheckPath:       webserver.NeedPublic,
 	"POST " + SeerrQuickFinishPath:     webserver.NeedPublic,
 	"POST " + SeerrLoginPath:           webserver.NeedPublic,
+	"POST " + SeerrLocalLoginPath:      webserver.NeedPublic,
+	"POST " + SeerrPlexLoginPath:       webserver.NeedPublic,
+	"POST " + SeerrLogoutPath:          webserver.NeedSignedIn,
 	"GET /seer/api/v1/":                webserver.NeedSignedIn,
 	"POST /seer/api/v1/":               webserver.NeedSignedIn,
+	"DELETE /seer/api/v1/request/{id}": webserver.NeedSignedIn,
 
 	// The arr API: one row per method on each prefix;
 	// every route behind them reads or changes the Library.

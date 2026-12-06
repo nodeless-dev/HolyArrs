@@ -3,6 +3,7 @@ package requests
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net"
@@ -12,11 +13,66 @@ import (
 	"testing"
 	"time"
 
+	"github.com/HolyArrs/holyarrs/app/backend/internal/core/database"
 	domain "github.com/HolyArrs/holyarrs/app/backend/internal/core/model"
 	"github.com/HolyArrs/holyarrs/app/backend/internal/core/webserver"
 	"github.com/HolyArrs/holyarrs/app/backend/internal/library"
 	"github.com/HolyArrs/holyarrs/app/backend/internal/metadata"
 )
+
+func TestRetryFailedClaimsRequestAndPreservesFailure(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	res, err := r.svc.Ask(ctx, r.ana, "693134")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := r.svc.now().Add(-time.Hour)
+	if err := r.st.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec("UPDATE asks SET state = 'approved', decided_at = ?, note = 'keep this' WHERE id = ?", database.FormatTime(old), res.Ask.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	source := r.svc.Metadata
+	r.svc.Metadata = lookups{Provider: source, movie: func(ctx context.Context, _ string) (metadata.Movie, error) {
+		select {
+		case <-started:
+			return metadata.Movie{}, errors.New("another retry reached metadata")
+		default:
+			close(started)
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return metadata.Movie{}, metadata.ErrServiceUnavailable
+	}}
+	finished := make(chan error, 1)
+	go func() { finished <- r.svc.RetryFailed(ctx, res.Ask.ID, r.luis) }()
+	select {
+	case <-started:
+	case err := <-finished:
+		t.Fatalf("retry stopped before reaching metadata: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("retry never reached metadata")
+	}
+	err = r.svc.RetryFailed(ctx, res.Ask.ID, r.luis)
+	if !errors.Is(err, ErrNotOpen) {
+		t.Fatalf("a second attempt started: %v", err)
+	}
+	// Release the first attempt and let the failure restore its prior state.
+	release <- struct{}{}
+	if err := <-finished; !errors.Is(err, metadata.ErrServiceUnavailable) {
+		t.Fatalf("retry failure: %v", err)
+	}
+	got, err := get(ctx, r.st.Read(), res.Ask.ID)
+	if err != nil || got.State != domain.AskApproved || got.TitleID != nil || got.DecidedAt == nil || !got.DecidedAt.Equal(old) || got.Note != "keep this" {
+		t.Fatalf("failed retry changed the request: %+v (%v)", got, err)
+	}
+}
 
 // lookups answers movie lookups through movie, everything else from the rig's list.
 type lookups struct {

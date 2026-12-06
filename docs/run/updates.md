@@ -5,7 +5,7 @@ level: Start
 sidebar: { order: 1 }
 ---
 
-HolyArrs tells you when a new version is out and never installs it. You pull the new image when it suits you.
+HolyArrs checks for releases of the compatibility fork. Container updates are applied through Docker Compose or Synology Container Manager.
 
 ## See if a new version is out
 
@@ -26,7 +26,7 @@ A newer version also shows as a health warning. A failed check shows only under 
 
 ## Update
 
-1. Pull the new image and restart: `docker compose pull`, then `docker compose up -d`.
+1. Open the [fork releases](https://github.com/nodeless-dev/HolyArrs/releases) and choose a version. In your existing Compose file, update `image` to `ghcr.io/nodeless-dev/holyarrs:<version>`, keeping your existing mounts and settings. Redeploy it from Container Manager, or run `docker compose pull` followed by `docker compose up -d`.
 2. HolyArrs starts. If the new version changes how data is stored, it makes a backup first, then updates the data. You should see the app open on the new version.
 
 :::tip
@@ -41,7 +41,7 @@ HolyArrs cannot change its own image, so you run the older image and HolyArrs pu
 Anything changed after the update, such as new titles, settings and history, is not in the pre-update backup.
 :::
 
-1. Change the image tag in your compose file (or `docker run`) to the older one, for example `holyarrs/holyarrs:<older version>`.
+1. Change the image tag in your compose file (or `docker run`) to the older one, using the image reference from the older release. Fork versions starting with 2.1.0 use `ghcr.io/nodeless-dev/holyarrs:<version>`.
 2. Run `docker compose up -d`.
 3. If the update did not change the data, the older version starts. You are done.
 4. Otherwise the older version shows a page instead of the app. Select **Put back the data from before the update**.
@@ -54,7 +54,7 @@ Nothing is deleted. The newer data moves to `backups/before-restore-<time>/`, so
 
 ## Turn the check off
 
-**Tell me about new versions** sits on the **Status** page under **Updates in the app**, next to **Install updates**. It is on by default. Turn it off and HolyArrs sends no update request at all and shows no notice. **Ask me** and **Automatic** need it on, so they are greyed out while it is off.
+**Tell me about new versions** is on by default. Turn it off in **Status → Updates** to disable update requests and notices.
 
 For Docker, set `HOLYARRS_UPDATE_CHECK=off` to start with the check off, for installs updated by Watchtower or similar. Changing the switch later wins over the variable.
 
@@ -65,7 +65,7 @@ The rest are in **Settings > Health checks**. The last three sit under the card'
 | Setting | Default | Change it when |
 |---|---|---|
 | **Check for updates every** | day | You want fewer checks: 3, 7, 14 or 30 days |
-| **Release feed** | Empty (HolyArrs releases) | You host your own feed |
+| **Release feed** | Empty (fork releases) | You host your own feed |
 | **Feed may be on the local network** | Off | Your feed is on your own network |
 | **Include test versions (like 1.2.0-rc1)** | Off | You want notices for test versions |
 
@@ -112,11 +112,9 @@ Nothing changed after adding a switch? Check the spelling (lowercase, underscore
 
 <details class="ha-more"><summary>What the check sends</summary>
 
-One request to `updates.holyarrs.com` for the signed list of releases (`v1/manifest.json` and its `.minisig`); when that list cannot be read, one request to `api.github.com` for the newest release instead. Each goes with only `User-Agent: HolyArrs/<version>`. No account, key or media list. With the check off, no request at all.
+The checker reads the public releases of \`nodeless-dev/HolyArrs\` from \`api.github.com\` and sends the current app version in its user agent. It keeps the last answer so a restart respects the configured check interval. The request has a 15-second timeout and a 512 KB response limit. Notice links point to the fork's GitHub release pages.
 
-The last answer is saved, so a restart does not check before it is due. One check waits at most 15 s, reads at most 512 KB and follows at most 3 redirects, never switching between http and https. A release-notes link shows only when it points to the HolyArrs release pages on GitHub; otherwise the version shows as plain text.
-
-**Release feed** accepts a GitHub-style release answer, a list of releases, any JSON with `version`, or plain text holding the version. Cloud metadata addresses are always refused. A test version counts as older than the plain version.
+The default channel selects stable versions. The prerelease switch includes test builds. Upstream default feed addresses saved in an existing configuration are resolved to the fork's feed. Other custom feeds and the saved check frequency are still supported.
 
 </details>
 
@@ -132,35 +130,9 @@ After the first good start the copy becomes `holyarrs-backup-pre-update-<time>.z
 
 </details>
 
-<details class="ha-more"><summary id="verify-the-image">Verify the image</summary>
+## Verify a deployment download
 
-From 1.0.3 on, every image on Docker Hub is signed by the release run on GitHub. There is no key to download. Check an image with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/). Put the version you run, such as `1.0.3`, where it says `<version>`:
-
-```bash
-cosign verify holyarrs/holyarrs:<version> \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp '^https://github.com/HolyArrs/HolyArrs/\.github/workflows/sign\.yml@refs/(tags/[0-9.]+|heads/main)$'
-```
-
-You should see `The cosign claims were validated`. Anything else means the image did not come from the HolyArrs release run: don't run it.
-
-The image also carries a record of how it was built and a list of what is inside it (an SBOM). Check them with the GitHub CLI:
-
-```bash
-gh attestation verify oci://docker.io/holyarrs/holyarrs:<version> --repo HolyArrs/HolyArrs
-```
-
-The same files are on each [GitHub release](https://github.com/HolyArrs/HolyArrs/releases): `.sigstore.json` (signature), `.intoto.jsonl` (build record) and `.sbom.spdx.json` (contents).
-
-From 1.3.2 on, the Linux downloads have the same build record and contents list. Check a downloaded file:
-
-```bash
-gh attestation verify holyarrs_<version>_linux_amd64 --repo HolyArrs/HolyArrs
-```
-
-Its contents list is on the release as `holyarrs-<version>-linux.sbom.spdx.json`.
-
-</details>
+Download the corresponding SHA-256 file from the GitHub release and run \`sha256sum -c <archive>.sha256\`. After extracting the Docker ZIP, run \`sha256sum -c SHA256SUMS\` in that directory to verify its contents.
 
 ## Related
 

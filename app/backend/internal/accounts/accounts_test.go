@@ -379,6 +379,18 @@ func TestTwoFactorSignIn(t *testing.T) {
 	}
 }
 
+func TestSeerrLocalSignInRequiresTwoFactor(t *testing.T) {
+	f := gated(t, Options{})
+	own := ownerOf(t, f)
+	turnOnTwoFactor(t, f, own)
+	r := httptest.NewRequest(http.MethodPost, SeerrLocalLoginPath, strings.NewReader(`{"email":"luis","password":"`+pw+`"}`))
+	w := httptest.NewRecorder()
+	f.a.SeerrLocalLogin(w, r)
+	if w.Code != http.StatusForbidden || len(w.Result().Cookies()) != 0 {
+		t.Fatalf("Seerr must leave the account signed out when a second factor is required: %d %s", w.Code, w.Body)
+	}
+}
+
 func TestTwoFactorTicketLocksOut(t *testing.T) {
 	f := gated(t, Options{})
 	own := ownerOf(t, f)

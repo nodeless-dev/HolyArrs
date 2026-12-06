@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { IMAGE, PROJECT_REPO, goBackBackup, imageTag, plainVersion, releaseLink, whatsNew, updatePrivacy } from './update-notice.ts';
+import { PROJECT_REPO, goBackBackup, imageTag, plainVersion, releaseLink, rollbackImage, whatsNew, updatePrivacy } from './update-notice.ts';
 
 const base = { on: true, feed: 'f', newer: false, version: 'v1.0.0' };
 
@@ -43,7 +43,10 @@ describe('goBackBackup', () => {
 		expect(imageTag('v1.1.0')).toBe('1.1.0');
 		expect(imageTag('1.1.0')).toBe('1.1.0');
 		expect(plainVersion(' V2.0.0-rc.1')).toBe('2.0.0-rc.1');
-		expect(`${IMAGE}:${imageTag('v1.1.0')}`).toBe('holyarrs-compat:1.1.0');
+		expect(rollbackImage('v2.1.0')).toBe('ghcr.io/nodeless-dev/holyarrs:2.1.0');
+		expect(rollbackImage('v2.0.0')).toBe('holyarrs-compat:2.0.0');
+		expect(rollbackImage('1.3.27-compat.2')).toBe('holyarrs-compat:1.3.27-compat.2');
+		expect(rollbackImage('1.3.27')).toBe('holyarrs/holyarrs:1.3.27');
 	});
 });
 

@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/HolyArrs/holyarrs/app/backend/internal/core/database"
 	domain "github.com/HolyArrs/holyarrs/app/backend/internal/core/model"
@@ -29,6 +31,32 @@ func (s musicStatistics) withPercent() musicStatistics {
 		s.Percent = 100 * float64(s.TrackFileCount) / float64(s.TrackCount)
 	}
 	return s
+}
+
+func (h *handler) lidarrRelated(ctx context.Context, artistIDs, albumIDs []int64) (artists, albums map[int64]map[string]any, err error) {
+	if len(artistIDs) != 0 {
+		slices.Sort(artistIDs)
+		artists, err = lidarrRowsByID(h.loadLidarrArtists(ctx, "id IN "+idList(slices.Compact(artistIDs))))
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if len(albumIDs) != 0 {
+		slices.Sort(albumIDs)
+		albums, err = lidarrRowsByID(h.loadLidarrAlbums(ctx, false, "id IN "+idList(slices.Compact(albumIDs))))
+	}
+	return artists, albums, err
+}
+
+func lidarrRowsByID(rows []map[string]any, err error) (map[int64]map[string]any, error) {
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[int64]map[string]any, len(rows))
+	for _, row := range rows {
+		byID[row["id"].(int64)] = row
+	}
+	return byID, nil
 }
 
 func (h *handler) lidarrArtists(w http.ResponseWriter, r *http.Request) {
@@ -132,7 +160,8 @@ func (h *handler) loadLidarrArtists(ctx context.Context, where string, args ...a
 			"artistType": stringValue(t.ArtistType), "disambiguation": stringValue(t.Disambiguation),
 			"sortName": t.SortName, "cleanName": cleanTitle(t.Name), "added": utc(t.CreatedAt),
 			"monitored": t.KeepUpToDate, "monitorNewItems": library.NewAlbumsOf(t.NewPartsPolicy), "qualityProfileId": version.PickRulesID,
-			"rootFolderPath": root, "folder": version.FolderName, "path": artistPath,
+			"metadataProfileId": lidarrDefaultMetadataProfileID,
+			"rootFolderPath":    root, "folder": version.FolderName, "path": artistPath,
 			"genres": nonNil(t.Genres), "tags": artistTags, "images": h.libraryImages(ctx, t),
 			"remotePoster": t.PosterURL, "links": []any{}, "members": []any{}, "statistics": artistStats,
 		}
@@ -212,15 +241,62 @@ func (h *handler) loadLidarrAlbums(ctx context.Context, includeArtist bool, wher
 		out = append(out, lidarrAlbumShape(album, stats[album.ID], byAlbum[album.ID]))
 	}
 	if includeArtist {
-		artists, err := h.loadLidarrArtists(ctx, "id = ?", albums[0].TitleID)
+		artistIDs := make([]int64, 0, len(albums))
+		for _, album := range albums {
+			artistIDs = append(artistIDs, album.TitleID)
+		}
+		slices.Sort(artistIDs)
+		artists, err := h.loadLidarrArtists(ctx, "id IN "+idList(slices.Compact(artistIDs)))
 		if err != nil {
 			return nil, err
 		}
-		if len(artists) != 0 {
-			out[0]["artist"] = artists[0]
+		byID := make(map[int64]map[string]any, len(artists))
+		for _, artist := range artists {
+			byID[artist["id"].(int64)] = artist
+		}
+		for i, album := range albums {
+			if artist := byID[album.TitleID]; artist != nil {
+				out[i]["artist"] = artist
+			}
 		}
 	}
 	return out, nil
+}
+
+func (h *handler) lidarrCalendar(w http.ResponseWriter, r *http.Request) {
+	now := h.now().UTC()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	from, ok := queryTime(r, "start")
+	if !ok {
+		from = today
+	}
+	to, ok := queryTime(r, "end")
+	if !ok {
+		to = today.AddDate(0, 0, 2)
+	}
+	where := "dropped_at IS NULL AND included = 1 AND release_date >= ? AND release_date <= ?"
+	args := []any{database.FormatTime(from), database.FormatTime(to)}
+	if !queryBool(r, "unmonitored") {
+		where += " AND keep_up_to_date = 1 AND title_id IN (SELECT id FROM titles WHERE keep_up_to_date = 1)"
+	}
+	if labels := strings.TrimSpace(query(r, "tags")); labels != "" {
+		encoded, _ := json.Marshal(strings.Split(labels, ","))
+		where += ` AND title_id IN (
+			SELECT l.title_id FROM compat_title_tags l JOIN compat_tags t ON t.id = l.tag_id
+			JOIN json_each(?) j ON t.label = lower(trim(j.value))
+				OR (trim(j.value) NOT GLOB '*[^0-9]*' AND t.id = CAST(j.value AS INTEGER))
+		)`
+		args = append(args, string(encoded))
+	}
+	albums, err := h.loadLidarrAlbums(r.Context(), queryBool(r, "includeArtist"), where, args...)
+	if err != nil {
+		internalError(w, err)
+		return
+	}
+	slices.SortStableFunc(albums, func(a, b map[string]any) int {
+		return compareDates(a["releaseDate"].(*utc), b["releaseDate"].(*utc))
+	})
+	writeJSON(w, http.StatusOK, albums)
 }
 
 func (h *handler) lidarrAlbumStats(ctx context.Context, albums []mediafiles.Part) (map[int64]musicStatistics, error) {
@@ -347,7 +423,7 @@ func (h *handler) lidarrRootFolders(w http.ResponseWriter, r *http.Request) {
 			profileID = *f.DefaultPickRules
 		}
 		out = append(out, map[string]any{"id": f.ID, "name": name, "path": f.Path, "accessible": f.Health == "ok",
-			"freeSpace": f.FreeSpace, "defaultQualityProfileId": profileID,
+			"freeSpace": f.FreeSpace, "defaultQualityProfileId": profileID, "defaultMetadataProfileId": lidarrDefaultMetadataProfileID,
 			"defaultMonitorOption": defaults.AlbumChoice, "defaultNewItemMonitorOption": defaults.NewAlbums})
 	}
 	writeLidarrList(w, out, single, nil)

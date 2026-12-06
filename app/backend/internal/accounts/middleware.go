@@ -170,7 +170,9 @@ func public(r *http.Request) bool {
 		}
 	}
 	switch r.Method + " " + r.URL.Path {
-	case "GET /seer/api/v1/status", "HEAD /seer/api/v1/status", "GET /seer/api/v1/settings/public", "HEAD /seer/api/v1/settings/public", "POST " + SeerrLoginPath, "POST " + SeerrQuickStartPath, "POST " + SeerrQuickFinishPath:
+	case "GET /seer/api/v1/status", "HEAD /seer/api/v1/status", "GET /seer/api/v1/settings/public", "HEAD /seer/api/v1/settings/public",
+		"GET " + SeerrQuickCheckPath,
+		"POST " + SeerrLoginPath, "POST " + SeerrLocalLoginPath, "POST " + SeerrPlexLoginPath, "POST " + SeerrQuickStartPath, "POST " + SeerrQuickFinishPath:
 		return true
 	case "GET /healthz", "HEAD /healthz", "GET /readyz", "HEAD /readyz", "GET /ping", "HEAD /ping", "GET /login", "GET /plex-done", "GET /api/v1/auth/state",
 		"POST /api/v1/auth/login", "POST /api/v1/auth/setup", "POST /api/v1/auth/login/two-factor",

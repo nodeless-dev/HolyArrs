@@ -258,7 +258,7 @@ func (h *handler) loadLidarrTrackFiles(ctx context.Context, where string) ([]map
 		file := map[string]any{
 			"id": id, "artistId": artistID, "albumId": albumID, "path": path, "size": size,
 			"sceneName": release, "releaseGroup": group, "customFormats": []any{}, "customFormatScore": 0, "indexerFlags": 0,
-			"quality": map[string]any{"quality": quality, "revision": map[string]any{"version": 1, "real": 0, "isRepack": false}},
+			"quality": lidarrQualityModel(quality),
 		}
 		if t := parseTime(&addedAt); t != nil {
 			file["dateAdded"] = utc(*t)
@@ -269,6 +269,10 @@ func (h *handler) loadLidarrTrackFiles(ctx context.Context, where string) ([]map
 		out = append(out, file)
 	}
 	return out, rows.Err()
+}
+
+func lidarrQualityModel(quality lidarrQuality) map[string]any {
+	return map[string]any{"quality": quality, "revision": map[string]any{"version": 1, "real": 0, "isRepack": false}}
 }
 
 func lidarrFileQuality(m *releasename.MusicInfo) lidarrQuality {

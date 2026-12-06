@@ -30,7 +30,16 @@ const projectRepo = "HolyArrs/HolyArrs"
 const ReleasePages = "https://github.com/" + projectRepo + "/releases/"
 
 const ForkRepository = "nodeless-dev/HolyArrs"
-const ForkReleaseFeed = "https://api.github.com/repos/" + ForkRepository + "/releases/latest"
+const ForkReleaseFeed = "https://api.github.com/repos/" + ForkRepository + "/releases"
+
+func officialReleaseFeed(link string) bool {
+	for _, official := range []string{DefaultReleaseFeed, strings.TrimSuffix(DefaultReleaseFeed, "/latest"), DefaultURL, PagesURL} {
+		if strings.EqualFold(strings.TrimRight(link, "/"), official) {
+			return true
+		}
+	}
+	return false
+}
 
 // maxRedirects caps the hops the update check follows.
 const maxRedirects = 3
@@ -148,7 +157,10 @@ func CheckOn(v string) bool {
 // feed is the release feed to ask: the setting, else the engine's default.
 func (e *Checker) feed(ctx context.Context) string {
 	if v := strings.TrimSpace(e.setting(ctx, settingUpdateURL)); v != "" {
-		if e.ReleaseRepository != ForkRepository || !strings.EqualFold(strings.TrimRight(v, "/"), DefaultReleaseFeed) {
+		if e.ReleaseRepository == ForkRepository && strings.EqualFold(strings.TrimRight(v, "/"), ForkReleaseFeed+"/latest") {
+			return ForkReleaseFeed
+		}
+		if e.ReleaseRepository != ForkRepository || !officialReleaseFeed(v) {
 			return v
 		}
 	}
@@ -351,13 +363,21 @@ func (e *Checker) readLatest(ctx context.Context, link string) (latest, page str
 				outcome = outbound.TerminalFailure
 				return "", "", false, errors.New("the release feed's answer is not readable")
 			}
+			includePre := e.setting(ctx, settingUpdatePre) == "true"
 			for _, r := range list {
-				if !r.Draft && !r.Prerelease {
+				tag := r.Tag
+				if tag == "" {
+					tag = r.Version
+				}
+				if _, valid := parts(tag); !valid || r.Draft || (!includePre && (r.Prerelease || IsPreRelease(tag))) {
+					continue
+				}
+				if one.Tag == "" || Newer(tag, one.Tag) {
+					r.Tag = tag
 					one = r
-					break
 				}
 			}
-			if one.Tag == "" && one.Version == "" {
+			if one.Tag == "" {
 				return "", "", true, nil
 			}
 		} else if err := json.Unmarshal(b, &one); err != nil {

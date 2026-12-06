@@ -3,15 +3,15 @@
 [![Build](https://github.com/nodeless-dev/HolyArrs/actions/workflows/build.yml/badge.svg)](https://github.com/nodeless-dev/HolyArrs/actions/workflows/build.yml)
 [![Latest release](https://img.shields.io/github/v/release/nodeless-dev/HolyArrs)](https://github.com/nodeless-dev/HolyArrs/releases/latest)
 
-An independent, AGPL-licensed fork of [HolyArrs](https://github.com/HolyArrs/HolyArrs) for clients that use the Radarr, Sonarr, Lidarr and Seerr APIs. The fork uses the upstream configuration and database formats.
+An independent fork of [HolyArrs](https://github.com/HolyArrs/HolyArrs) that extends compatibility with Radarr, Sonarr and Seerr clients, including Ruddarr and Streamyfin. It uses the official HolyArrs configuration, database and media paths.
 
 ## Install on Docker or Synology
 
-Download the Docker ZIP or a Synology image archive from the [latest release](https://github.com/nodeless-dev/HolyArrs/releases/latest). Packages are available for Linux amd64 and arm64.
+Download the Docker ZIP from the [latest release](https://github.com/nodeless-dev/HolyArrs/releases/latest). It contains the Compose file, Dockerfile, deployment guide and checksums for Linux amd64 and arm64.
 
-- **Docker** — Extract the ZIP and build the image from the included Dockerfile. For version 2.0.0, use `docker build -t holyarrs-compat:2.0.0 .`.
-- **Synology Container Manager** — Import the TAR for the NAS processor before creating or updating the project. Its image tag is already set.
-- **Existing installation** — Back up the configuration volume and change only the service's image to the release tag. Keep the existing volumes, ports, and environment. The ZIP includes the upstream example Compose with the fork image reference.
+- **New installation** — Extract the ZIP, adjust the host paths in `compose.yaml` and start it with Docker Compose or import it as a project in Synology Container Manager.
+- **Existing installation** — Back up the configuration volume and change the `image` line in your existing Compose file. Keep the same volumes, ports and environment. For this release, use `ghcr.io/nodeless-dev/holyarrs:2.1.0`.
+- **Offline installation** — Build the image from the ZIP or import the Synology TAR for your NAS architecture. Both use the same image tag.
 
 The deployment guide in the ZIP includes the commands and checksum instructions.
 
@@ -22,15 +22,15 @@ The deployment guide in the ZIP includes the commands and checksum instructions.
 | Radarr | `https://media.example.com/radarr` | Radarr key in **Settings → API** |
 | Sonarr | `https://media.example.com/sonarr` | Sonarr key in **Settings → API** |
 | Lidarr | `https://media.example.com/lidarr` | Lidarr key in **Settings → API** |
-| Seerr | `https://media.example.com/seer` | Jellyfin sign-in, Quick Connect, or a HolyArrs key for the linked account |
+| Seerr | `https://media.example.com/seer` | Supported sign-in methods or a HolyArrs API key for the linked account |
 
 If a deployment has a URL prefix, include it before the API path. Feature coverage varies by API. See the [client configuration guide](docs/reference/old-app-api-clients.md) for supported operations and settings.
 
 ## Versions and updates
 
-The fork uses [Semantic Versioning](https://semver.org/). GitHub releases use tags such as `v2.0.0`, and Docker image tags use `2.0.0`. Version 2.0.0 is based on upstream HolyArrs 1.3.27.
+The fork uses [Semantic Versioning](https://semver.org/) independently of upstream. GitHub tags use `v2.1.0` and container tags use `2.1.0`. See the [changelog](CHANGELOG.md) for changes and the corresponding upstream version.
 
-HolyArrs checks this fork’s GitHub releases and links to the available download. Apply an update by importing or building the new image and redeploying the existing service.
+**Status → Updates** checks this fork's GitHub releases. To update, select the new image tag and redeploy your existing service. See the [update guide](docs/run/updates.md).
 
 ## Contributing
 

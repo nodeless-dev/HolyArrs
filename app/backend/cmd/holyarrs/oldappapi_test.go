@@ -416,8 +416,13 @@ func TestOldAppServerTestFields(t *testing.T) {
 	t.Parallel()
 	f := newOldAppFix(t)
 	f.turnOn()
-	for _, side := range []struct{ name, key, version, folder string }{
-		{"sonarr", f.sonarrKey, arrapi.SonarrVersion, f.showDir}, {"radarr", f.radarrKey, arrapi.RadarrVersion, f.movieDir}} {
+	for _, side := range []struct {
+		name, key, version, folder string
+		otherFolder                int64
+	}{
+		{"sonarr", f.sonarrKey, arrapi.SonarrVersion, f.showDir, f.movieFold},
+		{"radarr", f.radarrKey, arrapi.RadarrVersion, f.movieDir, f.showFolder},
+	} {
 		p := "/" + side.name + "/api/v3/"
 		st, hd, b := f.arr(side.key, "GET", p+"system/status", "")
 		if st != 200 || hd.Get("X-Application-Version") != side.version {
@@ -438,10 +443,21 @@ func TestOldAppServerTestFields(t *testing.T) {
 		for _, pr := range profiles {
 			fields(t, "profile", pr, []string{"id", "name"})
 		}
-		roots := arrList(t, "rootfolder", f.arrOK(side.key, "GET", p+"rootfolder", "", 200), 1)
-		if r := fields(t, "rootfolder", roots[0], []string{"id", "path", "accessible", "unmappedFolders"}); r["path"] != side.folder {
-			t.Errorf("rootfolder: %v", r)
+		schema := fields(t, "quality profile schema", f.arrOK(side.key, "GET", p+"qualityProfile/schema", "", 200), []string{"id", "name", "cutoff", "items", "formatItems"})
+		if schema["name"] != "" || num(schema["id"]) != 0 || len(schema["items"].([]any)) == 0 {
+			t.Errorf("quality profile schema: %v", schema)
 		}
+		roots := arrList(t, "rootfolder", f.arrOK(side.key, "GET", p+"rootfolder", "", 200), 1)
+		root := fields(t, "rootfolder", roots[0], []string{"id", "path", "accessible", "unmappedFolders"})
+		if root["path"] != side.folder {
+			t.Errorf("rootfolder: %v", root)
+		}
+		gotRoot := fields(t, "rootfolder by id", f.arrOK(side.key, "GET", p+"rootfolder/"+arrItoa(num(root["id"])), "", 200), []string{"id", "path", "accessible", "unmappedFolders"})
+		if gotRoot["id"] != root["id"] || gotRoot["path"] != root["path"] {
+			t.Fatalf("rootfolder detail: %v want %v", gotRoot, root)
+		}
+		f.arrOK(side.key, "GET", p+"rootfolder/999999", "", 404)
+		f.arrOK(side.key, "GET", p+"rootfolder/"+arrItoa(side.otherFolder), "", 404)
 		tg := fields(t, "tag", f.arrOK(side.key, "POST", p+"tag", `{"label":"1 - `+side.name+`"}`, 201), []string{"id", "label"})
 		again := fields(t, "tag again", f.arrOK(side.key, "POST", p+"tag", `{"label":"1 - `+strings.ToUpper(side.name)+`"}`, 201), []string{"id"})
 		if again["id"] != tg["id"] {

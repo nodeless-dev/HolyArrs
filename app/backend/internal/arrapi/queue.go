@@ -30,6 +30,13 @@ type queueRow struct {
 	Series                  *series        `json:"series,omitempty"`
 	MovieID                 int64          `json:"movieId,omitempty"`
 	Movie                   *movie         `json:"movie,omitempty"`
+	ArtistID                int64          `json:"artistId,omitempty"`
+	AlbumID                 int64          `json:"albumId,omitempty"`
+	Artist                  map[string]any `json:"artist,omitempty"`
+	Album                   map[string]any `json:"album,omitempty"`
+	TrackFileCount          *int           `json:"trackFileCount,omitempty"`
+	TrackHasFileCount       *int           `json:"trackHasFileCount,omitempty"`
+	DownloadForced          *bool          `json:"downloadForced,omitempty"`
 	Languages               []language     `json:"languages"`
 	Quality                 map[string]any `json:"quality"`
 	CustomFormats           []any          `json:"customFormats"`
@@ -120,6 +127,7 @@ type queueSlot struct {
 	state    string
 	itemID   int64
 	titleID  int64
+	partID   int64
 	itemKind string
 	season   *int
 	hasFile  bool
@@ -136,6 +144,20 @@ const queueDefaultSize = 1000
 func (h *handler) queue(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	rows, err := h.queueRows(ctx, queryBool(r, "includeEpisode"))
+	if err == nil && h.side == "lidarr" {
+		filters, parseErr := lidarrQueryIDs(r, "artistIds", "quality")
+		if parseErr != nil {
+			message(w, http.StatusBadRequest, parseErr.Error())
+			return
+		}
+		artists, qualities, protocol := filters["artistIds"], filters["quality"], query(r, "protocol")
+		rows = slices.DeleteFunc(rows, func(q queueRow) bool {
+			quality := q.Quality["quality"].(lidarrQuality)
+			return len(artists) != 0 && !slices.Contains(artists, q.ArtistID) ||
+				len(qualities) != 0 && !slices.Contains(qualities, int64(quality.ID)) ||
+				protocol != "" && !strings.EqualFold(q.Protocol, protocol)
+		})
+	}
 	if err == nil {
 		err = h.queueInclude(ctx, r, rows)
 	}
@@ -150,6 +172,9 @@ func (h *handler) queue(w http.ResponseWriter, r *http.Request) {
 		key = "timeleft"
 	}
 	dir := strings.ToLower(query(r, "sortDirection"))
+	if h.side == "lidarr" && dir == "" {
+		dir = "ascending"
+	}
 	asc := dir == "ascending" || dir == "default"
 	if !asc {
 		dir = "descending"
@@ -188,6 +213,9 @@ func (h *handler) queue(w http.ResponseWriter, r *http.Request) {
 	}
 	slices.SortStableFunc(rows, order)
 	size := queueDefaultSize
+	if h.side == "lidarr" {
+		size = 10
+	}
 	if n, err := strconv.Atoi(query(r, "pageSize")); err == nil && n > 0 {
 		size = min(n, 10000)
 	}
@@ -196,10 +224,10 @@ func (h *handler) queue(w http.ResponseWriter, r *http.Request) {
 		page = int(min(n, math.MaxInt32)) // past the end on a 32-bit build too
 	}
 	// A page past the end shows the last page that has rows.
-	if last := max(1, (len(rows)+size-1)/size); page > last {
+	if last := max(1, (len(rows)+size-1)/size); page > last && h.side != "lidarr" {
 		page = last
 	}
-	from := min((page-1)*size, len(rows))
+	from := int(min(int64(page-1)*int64(size), int64(len(rows))))
 	to := min(from+size, len(rows))
 	writeJSON(w, http.StatusOK, map[string]any{"page": page, "pageSize": size, "sortKey": key, "sortDirection": dir,
 		"totalRecords": len(rows), "records": rows[from:to]})
@@ -247,7 +275,7 @@ func (h *handler) queueRows(ctx context.Context, withEpisode bool) ([]queueRow, 
 	}
 	var items []int64
 	for _, si := range slotItems {
-		slots[si.SlotID] = queueSlot{state: si.State, itemID: si.ItemID, titleID: si.TitleID, itemKind: si.ItemKind, season: si.Season, hasFile: si.HasFile}
+		slots[si.SlotID] = queueSlot{state: si.State, itemID: si.ItemID, titleID: si.TitleID, partID: si.PartID, itemKind: si.ItemKind, season: si.Season, hasFile: si.HasFile}
 		items = append(items, si.ItemID)
 	}
 	eps := map[int64]episode{}
@@ -305,6 +333,10 @@ func (h *handler) queueRows(ctx context.Context, withEpisode bool) ([]queueRow, 
 			base.EstimatedCompletionTime = &done
 		}
 		seen := map[int64]bool{}
+		if h.side == "lidarr" {
+			out = appendLidarrQueueRows(out, base, d.slots, slots)
+			continue
+		}
 		for n, id := range d.slots {
 			q, ok := slots[id]
 			if !ok || seen[q.itemID] {
@@ -333,4 +365,33 @@ func (h *handler) queueRows(ctx context.Context, withEpisode bool) ([]queueRow, 
 		}
 	}
 	return out, nil
+}
+
+// Each album in a download has one row, irrespective of how many tracks
+// or library versions the download covers.
+func appendLidarrQueueRows(out []queueRow, base queueRow, ids []int64, slots map[int64]queueSlot) []queueRow {
+	albums := map[int64]int{}
+	tracks := map[int64]bool{}
+	for _, id := range ids {
+		slot := slots[id]
+		if slot.itemKind != "track" || slot.partID == 0 || tracks[slot.itemID] {
+			continue
+		}
+		tracks[slot.itemID] = true
+		index, found := albums[slot.partID]
+		if !found {
+			row := base
+			row.ID = base.ID*1000 + int64(len(albums)%1000)
+			row.ArtistID, row.AlbumID = slot.titleID, slot.partID
+			row.TrackFileCount, row.TrackHasFileCount, row.DownloadForced = ptr(0), ptr(0), ptr(false)
+			index = len(out)
+			albums[slot.partID] = index
+			out = append(out, row)
+		}
+		(*out[index].TrackFileCount)++
+		if slot.hasFile {
+			(*out[index].TrackHasFileCount)++
+		}
+	}
+	return out
 }

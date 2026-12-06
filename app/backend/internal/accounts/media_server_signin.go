@@ -36,6 +36,10 @@ func (a *Auth) mediaServerLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	got, pl, ok := a.checkMediaServer(w, r, kind, v)
+	a.finishMediaServerLogin(w, r, kind, v, got, pl, ok)
+}
+
+func (a *Auth) finishMediaServerLogin(w http.ResponseWriter, r *http.Request, kind string, v WayView, got mediaMe, pl place, ok bool) {
 	if !ok {
 		return
 	}
@@ -62,11 +66,15 @@ func (a *Auth) mediaWay(w http.ResponseWriter, r *http.Request, kind string) (Wa
 // owner's Jellyfin or Emby server, with the sign-in limits. It returns the
 // account and the place to record, or false after answering.
 func (a *Auth) checkMediaServer(w http.ResponseWriter, r *http.Request, kind string, v WayView) (mediaMe, place, bool) {
-	ctx := r.Context()
 	c, ok := readCreds(w, r)
 	if !ok {
 		return mediaMe{}, place{}, false
 	}
+	return a.checkMediaServerCredentials(w, r, kind, v, c)
+}
+
+func (a *Auth) checkMediaServerCredentials(w http.ResponseWriter, r *http.Request, kind string, v WayView, c creds) (mediaMe, place, bool) {
+	ctx := r.Context()
 	if c.Name == "" || len(c.Name) > 128 || len(c.Password) > MaxPassword {
 		fail(w, http.StatusBadRequest, "give your "+kind+" name and password")
 		return mediaMe{}, place{}, false

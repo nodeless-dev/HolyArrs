@@ -82,7 +82,7 @@ def main():
             binary.chmod(0o755)
             write_rootfs(stage / f"rootfs-{arch}.tar.gz", binary, ca)
             binary.unlink()
-        for filename_template in ("Dockerfile", "compose.yaml", "DEPLOIEMENT.md"):
+        for filename_template in ("Dockerfile", "compose.yaml", "DEPLOYMENT.md"):
             template = (ROOT / "deploy/fork" / filename_template).read_text()
             (stage / filename_template).write_text(template.replace("@VERSION@", version))
         shutil.copyfile(ROOT / "LICENSE", stage / "LICENSE")

@@ -25,8 +25,8 @@ import (
 func queueDownload(rowID int64) int64 { return rowID / 1000 }
 
 // downloadOnSide reads a download and reports whether every one of its Slots
-// is an episode (Sonarr) or a movie (Radarr), so a key of one side never
-// removes the other side's downloads.
+// belongs to this API's media kind, so a key of one side never removes
+// the other sides' downloads.
 func (h *handler) downloadOnSide(ctx context.Context, id int64) (bool, error) {
 	var d domain.Download
 	if err := database.Get(ctx, h.Store.Read(), "downloads", id, &d); err != nil {
@@ -36,8 +36,8 @@ func (h *handler) downloadOnSide(ctx context.Context, id int64) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	want := map[string]string{"sonarr": "episode", "radarr": "movie"}[h.side]
-	if len(rows) == 0 {
+	want := map[string]string{"sonarr": "episode", "radarr": "movie", "lidarr": "track"}[h.side]
+	if len(rows) == 0 || (h.side == "lidarr" && len(rows) != len(d.SlotIDs)) {
 		return false, nil
 	}
 	for _, x := range rows {
@@ -102,6 +102,10 @@ func (h *handler) removeQueueBulk(w http.ResponseWriter, r *http.Request) {
 // does. Every one is checked first: one unknown or of the other side
 // answers 404 and removes nothing.
 func (h *handler) removeDownloads(w http.ResponseWriter, r *http.Request, ids []int64) {
+	if h.side == "lidarr" && queryBool(r, "changeCategory") {
+		message(w, http.StatusUnprocessableEntity, "queue removal cannot change the download category")
+		return
+	}
 	ctx := r.Context()
 	if len(ids) == 0 {
 		notFound(w)

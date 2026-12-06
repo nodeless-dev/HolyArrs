@@ -4,19 +4,18 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"github.com/HolyArrs/holyarrs/app/backend/internal/mediafiles"
 	"log"
 	"net"
 	"strings"
 	"time"
 
 	"github.com/HolyArrs/holyarrs/app/backend/internal/alerts"
+	"github.com/HolyArrs/holyarrs/app/backend/internal/core/database"
 	domain "github.com/HolyArrs/holyarrs/app/backend/internal/core/model"
 	"github.com/HolyArrs/holyarrs/app/backend/internal/library"
+	"github.com/HolyArrs/holyarrs/app/backend/internal/mediafiles"
 	"github.com/HolyArrs/holyarrs/app/backend/internal/metadata"
 	"github.com/HolyArrs/holyarrs/app/backend/internal/shows"
-
-	"github.com/HolyArrs/holyarrs/app/backend/internal/core/database"
 )
 
 // ApproveOptions are the approver's choices; zero values take Requests
@@ -85,14 +84,42 @@ func (s *Service) decide(ctx context.Context, id int64, by Person, opt ApproveOp
 			}
 		}
 	}
-	a, kept, err := s.decideAsk(ctx, id, by, opt, auto)
+	a, kept, err := s.decideAsk(ctx, id, by, opt, auto, false)
 	if kept {
 		return a, CopyKept, err
 	}
 	return a, "", err
 }
 
-func (s *Service) decideAsk(ctx context.Context, id int64, by Person, opt ApproveOptions, auto bool) (domain.Ask, bool, error) {
+// RetryFailed runs the existing approval workflow again for a failed request.
+func (s *Service) RetryFailed(ctx context.Context, id int64, by Person) error {
+	_, _, err := s.decideAsk(ctx, id, by, ApproveOptions{}, false, true)
+	return err
+}
+
+// failedAskSQL mirrors View.Failed. The placeholder is the deadline for an
+// approval still waiting for its title. The query uses the asks alias a.
+const failedAskSQL = `a.state = 'approved' AND (
+	(a.title_id IS NULL AND (a.decided_at IS NULL OR a.decided_at <= ?))
+	OR EXISTS (SELECT 1 FROM titles t WHERE t.id = a.title_id AND t.state = 'removed'))`
+
+func (s *Service) failedAskDeadline() string {
+	return database.FormatTime(s.now().Add(-approveAddLimit))
+}
+
+func (s *Service) canDecideAsk(ctx context.Context, q database.Querier, a domain.Ask, retry bool) (bool, error) {
+	if !retry {
+		return a.State == domain.AskAsked || a.State == domain.AskTurnedDown, nil
+	}
+	var failed bool
+	err := q.QueryRowContext(ctx, "SELECT "+failedAskSQL+" FROM asks a WHERE a.id = ?", s.failedAskDeadline(), a.ID).Scan(&failed)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = database.ErrNotFound
+	}
+	return failed, err
+}
+
+func (s *Service) decideAsk(ctx context.Context, id int64, by Person, opt ApproveOptions, auto, retry bool) (domain.Ask, bool, error) {
 	if len(opt.Note) > 500 {
 		return domain.Ask{}, false, ErrNoteLength
 	}
@@ -101,7 +128,9 @@ func (s *Service) decideAsk(ctx context.Context, id int64, by Person, opt Approv
 	if err != nil {
 		return a, false, err
 	}
-	if a.State != domain.AskAsked && a.State != domain.AskTurnedDown {
+	if allowed, err := s.canDecideAsk(ctx, db, a, retry); err != nil {
+		return a, false, err
+	} else if !allowed {
 		return a, false, ErrNotOpen
 	}
 	if a.Kind == "artist" {
@@ -145,6 +174,11 @@ func (s *Service) decideAsk(ctx context.Context, id int64, by Person, opt Approv
 		if err != nil {
 			return err
 		}
+		if allowed, err := s.canDecideAsk(ctx, tx, cur, retry); err != nil {
+			return err
+		} else if !allowed {
+			return ErrNotOpen
+		}
 		quality := cur.Quality
 		if hasLine {
 			quality = line.ID
@@ -165,16 +199,12 @@ func (s *Service) decideAsk(ctx context.Context, id int64, by Person, opt Approv
 				return ErrAskedAgain
 			}
 		}
-		res, err := tx.Exec(decideSQL3, id)
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return ErrNotOpen
-		}
 		before = cur
 		a = cur
 		a.State, a.TitleID, a.DecidedBy, a.DecidedAt, a.Note, a.AutoApproved = domain.AskApproved, nil, &by.UserID, &now, strings.TrimSpace(opt.Note), auto
+		if retry {
+			a.Note = cur.Note
+		}
 		if len(opt.Seasons) > 0 || len(opt.Episodes) > 0 {
 			a.Seasons, a.Episodes = narrowed.Seasons, narrowed.Episodes
 		}
@@ -231,7 +261,7 @@ func (s *Service) decideAsk(ctx context.Context, id int64, by Person, opt Approv
 		tid, kept, err = s.addForAsk(ctx, a, set, opt, by)
 	}
 	if err != nil {
-		return before, false, s.notAdded(ctx, before, by, err)
+		return before, false, s.notAdded(ctx, before, now, by, err)
 	}
 	// The title is in the Library now. The rest must finish even if the
 	// approver's request ends, or the ask stays approved with no title.
@@ -243,8 +273,16 @@ func (s *Service) decideAsk(ctx context.Context, id int64, by Person, opt Approv
 	}
 	a.TitleID = &tid
 	if err := s.Store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.Exec(decideSQL4, tid, a.ID)
-		return err
+		result, err := tx.Exec(decideSQL4, tid, a.ID, database.FormatTime(now))
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrNotOpen
+		}
+		return nil
 	}); err != nil {
 		return a, kept, err
 	}
@@ -303,12 +341,25 @@ var ErrNotAddedSlow = errors.New("The metadata server did not answer in time. It
 // can be decided again, and says so: a log line, a History line with the
 // reason and a live change, so the Requests page shows it waiting at once.
 // It answers the error for the approver.
-func (s *Service) notAdded(ctx context.Context, before domain.Ask, by Person, err error) error {
+func (s *Service) notAdded(ctx context.Context, before domain.Ask, started time.Time, by Person, err error) error {
 	ctx = context.WithoutCancel(ctx)
+	restored := false
 	if rerr := s.Store.Write(ctx, func(tx *sql.Tx) error {
-		return database.Update(tx, "asks", &before, by.actor())
+		var current bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM asks
+			WHERE id = ? AND state = 'approved' AND title_id IS NULL AND decided_at = ?)`, before.ID, database.FormatTime(started)).Scan(&current)
+		if err != nil || !current {
+			return err
+		}
+		err = database.Update(tx, "asks", &before, by.actor())
+		restored = err == nil
+		return err
 	}); rerr != nil {
 		log.Printf("asks: put back ask %d: %v", before.ID, rerr)
+		return err
+	}
+	if !restored {
+		return err
 	}
 	slow := errors.Is(err, metadata.ErrServiceSlow) || errors.Is(err, context.DeadlineExceeded)
 	// A connection failure keeps its raw text (with the address) in the
@@ -322,11 +373,15 @@ func (s *Service) notAdded(ctx context.Context, before domain.Ask, by Person, er
 	case down:
 		why = "the metadata server could not be reached"
 	}
-	log.Printf("asks: %s was approved by %s but could not be added, so it is back in Waiting: %v", label(before), by.Name, err)
-	s.event(ctx, &domain.Event{Actor: by.actor(), Kind: domain.EventAskNotAdded, Summary: label(before) + ": could not add it, back in Waiting",
+	summary := "could not add it, back in Waiting"
+	if before.State == domain.AskApproved {
+		summary = "the retry could not add it"
+	}
+	log.Printf("asks: %s (%s): %s: %v", label(before), by.Name, summary, err)
+	s.event(ctx, &domain.Event{Actor: by.actor(), Kind: domain.EventAskNotAdded, Summary: label(before) + ": " + summary,
 		Data: map[string]any{"ask_id": before.ID, "approved_by": by.Name, "reason": why, "slow": slow, "down": down}, GroupKey: groupKey(before.ID)})
 	s.changed(ctx, before.ID)
-	if slow {
+	if slow && before.State != domain.AskApproved {
 		return ErrNotAddedSlow
 	}
 	return err

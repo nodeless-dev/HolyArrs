@@ -17,8 +17,11 @@ Add two instances in Ruddarr. Use `https://your-server/sonarr` for Sonarr and
 `/sonarr` and `/radarr`. Use the server URL up to the app name, because
 Ruddarr appends `/api/v3`.
 
-HolyArrs lists its Pick rules as quality profiles and its Library folders as root
-folders. The fork also lists Radarr's movie sidecar files and supports looking
+HolyArrs lists its Pick rules as quality profiles. Radarr and Sonarr clients
+can fetch their own quality profile template, then use it to create a profile.
+Clients can list Library
+folders as root folders or look one up by ID. The fork also lists Radarr's
+movie sidecar files and supports looking
 up Sonarr episode files by ID. Deleting a movie file or episode files
 requires **Let these apps delete files** and follows the Library’s file
 protection and holding-folder rules.
@@ -31,24 +34,40 @@ Keep any existing URL prefix before `/lidarr`. Lidarr clients append `/api/v1`.
 Lidarr clients can search for and add artists by MusicBrainz ID. They can read
 artists, albums, their stored releases, tracks from selected releases and audio
 files, including files that are still unmapped. Music folders and music Pick
-rules are available as root folders and quality profiles. Clients can include
-known albums of an artist already in the Library, change album monitoring and
-select a stored release. Selecting a release keeps existing files in place.
+rules are available as root folders and quality profiles. The default metadata
+profile exposes HolyArrs' music settings and can be selected when adding an
+artist. Clients can create tags and filter the album calendar by date,
+monitoring and artist tags. They can edit an artist's monitoring, policy for
+new albums, quality profile and tags. An artist can move to another configured
+music root with its folder name intact. Moving an artist with files requires
+`moveFiles=true` and runs as a library job. Clients can include known albums
+of an artist already in the Library, change album monitoring and select a
+stored release without moving existing files.
+Clients can read the music queue and remove music downloads through the
+configured downloader. The history endpoints show recorded grabs, imports,
+failures and renames, with filters for artists, albums and event types.
 Removing an artist or album follows the HolyArrs file deletion setting.
 Prowlarr can manage Lidarr indexers through the same address.
 
 ## Streamyfin using the fork's Seerr API
 
 In Streamyfin's Seerr integration, use `https://your-server/seer`
-(or `https://your-server/holyarrs/seer` under that URL base). Enable Jellyfin
-sign-in in HolyArrs and sign in with the Jellyfin username and password.
-HolyArrs applies its existing Jellyfin join rules, permissions, quotas, and
-approval settings.
+(or `https://your-server/holyarrs/seer` under that URL base). HolyArrs accepts
+sign-in through the configured Jellyfin, Emby or Plex provider and applies its
+existing join rules, permissions, quotas and approval settings.
 
 The adapter covers discovery by genre, studio, network or language, upcoming
 releases, related titles, trailers, season details, and film and series
-requests. The request page and count follow the account’s permissions. Sign in with Jellyfin credentials or use Quick Connect if Jellyfin
-has it enabled. A HolyArrs API key can be used for the same linked account.
+requests. The request list and count follow the account’s permissions. The list
+supports media type, requester and status filters, plus sorting and pagination.
+Users can withdraw their own pending requests. Staff can remove requests in any
+state while keeping the media entry in the library. Staff can also retry a
+failed approval when its library title was never linked or has since been
+removed. When Jellyfin Quick Connect
+is enabled, clients can initiate it, check authorization and finish sign-in.
+For a local account, use the HolyArrs
+username in the client's Seerr email field if the client accepts a username.
+A HolyArrs API key can be used for the same linked account.
 Give it read and write scopes if the app should also submit requests and use
 a session through HolyArrs for accounts that require two-factor sign-in.
 Seerr administration routes remain outside the adapter's scope.

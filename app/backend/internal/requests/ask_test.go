@@ -866,4 +866,14 @@ func TestApprovedAskWithItsTitleDeletedSaysWhy(t *testing.T) {
 	if vs[0].State != domain.AskApproved || !strings.Contains(vs[0].Problem, "deleted from the Library") {
 		t.Fatalf("after delete %+v", vs[0])
 	}
+	if err := r.svc.RetryFailed(ctx, got.ID, r.luis); err != nil {
+		t.Fatalf("retry after removal: %v", err)
+	}
+	latest, err := get(ctx, r.st.Read(), got.ID)
+	if err != nil || latest.TitleID == nil || *latest.TitleID == *got.TitleID || latest.AskedBy != got.AskedBy {
+		t.Fatalf("retried request: %+v (%v)", latest, err)
+	}
+	if err := r.svc.RetryFailed(ctx, got.ID, r.luis); !errors.Is(err, ErrNotOpen) {
+		t.Fatalf("already recovered request accepted a retry: %v", err)
+	}
 }

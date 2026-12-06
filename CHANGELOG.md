@@ -4,6 +4,27 @@ All notable changes to HolyArrs are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-07
+
+Based on upstream HolyArrs 1.3.27. Existing configuration and media mounts carry over.
+
+### Added
+
+- Seerr sign-in compatibility and request retry for failed approvals.
+- More complete Radarr and Sonarr quality profiles, folders, history and queue data for clients such as Ruddarr.
+- Versioned Docker images for amd64 and arm64 on GitHub Container Registry.
+
+### Fixed
+
+- The update checker selects releases from this fork and follows the saved prerelease preference. It reuses existing update settings.
+- The packaged Compose file uses the published image and keeps the original HolyArrs service configuration.
+
+## [2.0.0] - 2026-12-06
+
+See the [2.0.0 release notes](https://github.com/nodeless-dev/HolyArrs/releases/tag/v2.0.0) for the initial stable fork release.
+
+## Upstream history
+
 ## [1.3.27] - 2026-12-04
 ### Added
 - Library stats lists the files behind every count, with sizes and links to each title. ([#1478](https://github.com/HolyArrs/HolyArrs/issues/1478))

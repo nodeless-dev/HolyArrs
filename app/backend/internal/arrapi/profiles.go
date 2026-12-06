@@ -2,6 +2,7 @@ package arrapi
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -461,6 +462,11 @@ func (h *handler) saveProfile(w http.ResponseWriter, r *http.Request, id int64) 
 		Name: clipName(in.Name), At: h.now().UTC().Format(time.RFC3339)}
 	by := actor(r)
 	var saved mediafiles.PickRules
+	pp := pushedProfile{Side: h.side, Name: in.Name, Body: string(raw), Notes: notes}
+	saveResource := func(tx *sql.Tx, rulesID int64) error {
+		pp.PickRulesID = rulesID
+		return saveProfileRowTx(tx, pp, by)
+	}
 	if id != 0 {
 		body.Tags = old.Body.Tags
 		name := old.Name
@@ -468,24 +474,17 @@ func (h *handler) saveProfile(w http.ResponseWriter, r *http.Request, id int64) 
 			name, err = h.freeRulesName(ctx, in.Name, id)
 		}
 		if err == nil {
-			saved, err = library.UpdatePickRules(ctx, h.Store, id, library.PickRulesInput{Name: name, Kinds: old.Kinds, Body: body}, by)
+			saved, err = library.UpdatePickRules(ctx, h.Store, id, library.PickRulesInput{Name: name, Kinds: old.Kinds, Body: body}, by,
+				func(tx *sql.Tx) error { return saveResource(tx, id) })
 		}
 	} else {
 		var name string
 		if name, err = h.freeRulesName(ctx, in.Name, 0); err == nil {
-			saved, err = library.CreatePickRules(ctx, h.Store, library.PickRulesInput{Name: name, Kinds: []string{h.sideKind()}, Body: body}, by)
+			saved, err = library.CreatePickRules(ctx, h.Store, library.PickRulesInput{Name: name, Kinds: []string{h.sideKind()}, Body: body}, by, saveResource)
 		}
 	}
 	if err != nil {
 		h.rulesError(w, err)
-		return
-	}
-	pp := pushedProfile{PickRulesID: saved.ID, Side: h.side, Name: in.Name, Body: string(raw), Notes: notes}
-	if err := saveProfileRow(ctx, h.Store, pp, by); err != nil {
-		if id == 0 {
-			_ = library.DeletePickRules(ctx, h.Store, saved.ID, by)
-		}
-		internalError(w, err)
 		return
 	}
 	formats, err := listFormatRows(ctx, h.Store.Read(), h.side)

@@ -1,8 +1,11 @@
 package requests
 
 import (
+	"cmp"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 
 	domain "github.com/HolyArrs/holyarrs/app/backend/internal/core/model"
@@ -14,7 +17,9 @@ func (h *AskHandlers) SeerrRoutes(api *http.ServeMux) {
 	api.HandleFunc("GET /request/count", h.seerrRequestCount)
 	api.HandleFunc("GET /user/{id}/requests", h.seerrUserRequests)
 	api.HandleFunc("GET /request/{id}", h.seerrRequest)
+	api.HandleFunc("DELETE /request/{id}", h.seerrDeleteRequest)
 	api.HandleFunc("POST /request", h.seerrMakeRequest)
+	api.HandleFunc("POST /request/{id}/retry", h.seerrRetryRequest)
 	api.HandleFunc("POST /request/{id}/{decision}", h.seerrDecide)
 	api.HandleFunc("GET /user/{id}/quota", h.seerrQuota)
 }
@@ -45,6 +50,9 @@ func seerrRequestShape(v View) map[string]any {
 	}
 	status := map[string]int{domain.AskAsked: 1, domain.AskApproved: 2, domain.AskAvailable: 5, domain.AskTurnedDown: 3}[v.State]
 	mediaStatus := map[string]int{domain.AskAsked: 2, domain.AskApproved: 3, domain.AskAvailable: 5, domain.AskTurnedDown: 1}[v.State]
+	if v.Failed() {
+		status, mediaStatus = 4, 1
+	}
 	tmdbID, _ := strconv.ParseInt(v.TMDBID, 10, 64)
 	mediaID := v.ID
 	if v.TitleID != nil {
@@ -56,7 +64,7 @@ func seerrRequestShape(v View) map[string]any {
 	}
 	return map[string]any{
 		"id": v.ID, "type": kind, "status": status, "is4k": v.FourK, "seasons": seasons,
-		"createdAt": v.AskedAt, "updatedAt": v.AskedAt,
+		"createdAt": v.AskedAt, "updatedAt": v.updatedAt,
 		"media":       map[string]any{"id": mediaID, "tmdbId": tmdbID, "mediaType": kind, "status": mediaStatus},
 		"requestedBy": map[string]any{"id": v.AskedBy.ID, "username": v.AskedBy.Name, "displayName": v.AskedBy.Name},
 	}
@@ -67,11 +75,24 @@ const seerrRequestWhere = "a.kind IN ('movie', 'show') AND a.tmdb_id != ''"
 func (h *AskHandlers) seerrRequests(w http.ResponseWriter, r *http.Request) {
 	where := seerrRequestWhere
 	var args []any
+	if val := r.URL.Query().Get("requestedBy"); val != "" {
+		id, err := strconv.ParseInt(val, 10, 64)
+		if err != nil || id <= 0 {
+			webserver.Fail(w, http.StatusBadRequest, "requestedBy must be a user id")
+			return
+		}
+		if !mayApprove(r) && id != h.Person(r).UserID {
+			webserver.Fail(w, http.StatusForbidden, "your account may not view this user's requests")
+			return
+		}
+		where += " AND a.asked_by = ?"
+		args = append(args, id)
+	}
 	if !mayApprove(r) {
 		where += " AND " + askMineSQL
 		args = append(args, h.Person(r).UserID)
 	}
-	h.seerrRequestList(w, r, where, args...)
+	h.seerrRequestList(w, r, 10, where, args...)
 }
 
 func (h *AskHandlers) seerrUserRequests(w http.ResponseWriter, r *http.Request) {
@@ -96,17 +117,31 @@ func (h *AskHandlers) seerrUserRequests(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	h.seerrRequestList(w, r, seerrRequestWhere+" AND "+askMineSQL, id)
+	h.seerrRequestList(w, r, 20, seerrRequestWhere+" AND "+askMineSQL, id)
 }
 
-func (h *AskHandlers) seerrRequestList(w http.ResponseWriter, r *http.Request, where string, args ...any) {
-	switch r.URL.Query().Get("filter") {
+func (h *AskHandlers) seerrRequestList(w http.ResponseWriter, r *http.Request, pageSize int, where string, args ...any) {
+	query := r.URL.Query()
+	switch query.Get("mediaType") {
+	case "movie":
+		where += " AND a.kind = 'movie'"
+	case "tv":
+		where += " AND a.kind = 'show'"
+	}
+	switch query.Get("filter") {
 	case "pending":
 		where += " AND a.state = 'asked'"
 	case "approved", "processing":
-		where += " AND a.state = 'approved'"
-	case "available":
+		where += " AND a.state = 'approved' AND NOT (" + failedAskSQL + ")"
+		args = append(args, h.Svc.failedAskDeadline())
+	case "failed":
+		where += " AND (" + failedAskSQL + ")"
+		args = append(args, h.Svc.failedAskDeadline())
+	case "available", "completed":
 		where += " AND a.state = 'available'"
+	case "unavailable":
+		where += " AND a.state IN ('asked', 'approved') AND NOT (" + failedAskSQL + ")"
+		args = append(args, h.Svc.failedAskDeadline())
 	case "declined":
 		where += " AND a.state = 'turned_down'"
 	}
@@ -115,27 +150,45 @@ func (h *AskHandlers) seerrRequestList(w http.ResponseWriter, r *http.Request, w
 		webserver.Internal(w, "seerr requests", err)
 		return
 	}
+	order, asc := query.Get("sort"), query.Get("sortDirection") == "asc"
+	slices.SortFunc(vs, func(a, b View) int {
+		c := 0
+		switch order {
+		case "added":
+			c = a.AskedAt.Compare(b.AskedAt)
+		case "modified":
+			c = a.updatedAt.Compare(b.updatedAt)
+		}
+		if c == 0 {
+			c = cmp.Compare(a.ID, b.ID)
+		}
+		if !asc {
+			return -c
+		}
+		return c
+	})
 	out := make([]map[string]any, 0, len(vs))
 	for _, v := range vs {
 		out = append(out, seerrRequestShape(v))
 	}
-	SeerrPage(w, r, out, 20)
+	SeerrPage(w, r, out, pageSize)
 }
 
 func (h *AskHandlers) seerrRequestCount(w http.ResponseWriter, r *http.Request) {
 	where := seerrRequestWhere
-	var args []any
+	args := []any{h.Svc.failedAskDeadline()}
 	if !mayApprove(r) {
 		where += " AND " + askMineSQL
 		args = append(args, h.Person(r).UserID)
 	}
-	rows, err := h.Store.Read().QueryContext(r.Context(), "SELECT a.kind, a.state, count(*) FROM asks a WHERE "+where+" GROUP BY a.kind, a.state", args...)
+	rows, err := h.Store.Read().QueryContext(r.Context(), "SELECT a.kind, CASE WHEN "+failedAskSQL+
+		" THEN 'failed' ELSE a.state END AS request_state, count(*) FROM asks a WHERE "+where+" GROUP BY a.kind, request_state", args...)
 	if err != nil {
 		webserver.Internal(w, "seerr request count", err)
 		return
 	}
 	defer rows.Close()
-	out := map[string]int{"total": 0, "movie": 0, "tv": 0, "pending": 0, "approved": 0, "declined": 0, "processing": 0, "available": 0, "completed": 0}
+	out := map[string]int{"total": 0, "movie": 0, "tv": 0, "pending": 0, "approved": 0, "declined": 0, "processing": 0, "available": 0, "completed": 0, "failed": 0}
 	for rows.Next() {
 		var kind, state string
 		var n int
@@ -156,6 +209,8 @@ func (h *AskHandlers) seerrRequestCount(w http.ResponseWriter, r *http.Request) 
 			out["processing"] += n
 		case domain.AskTurnedDown:
 			out["declined"] += n
+		case "failed":
+			out["failed"] += n
 		case domain.AskAvailable:
 			out["available"] += n
 			out["completed"] += n
@@ -181,6 +236,31 @@ func (h *AskHandlers) seerrRequest(w http.ResponseWriter, r *http.Request) {
 	if v, ok := h.seerrRequestByID(w, r); ok {
 		webserver.WriteJSON(w, http.StatusOK, seerrRequestShape(v))
 	}
+}
+
+func (h *AskHandlers) seerrDeleteRequest(w http.ResponseWriter, r *http.Request) {
+	v, ok := h.seerrRequestByID(w, r)
+	if !ok {
+		return
+	}
+	p := h.Person(r)
+	var err error
+	if mayApprove(r) {
+		err = h.Svc.Remove(r.Context(), v.ID, p)
+	} else {
+		if !v.Mine || v.State != domain.AskAsked {
+			webserver.Fail(w, http.StatusUnauthorized, "your account may not delete this request")
+			return
+		}
+		// In HolyArrs, a pending request can be shared. Withdraw only
+		// the caller from it when other users still want the same media.
+		err = h.Svc.Withdraw(r.Context(), v.ID, p, false)
+	}
+	if err != nil {
+		h.askError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *AskHandlers) seerrMakeRequest(w http.ResponseWriter, r *http.Request) {
@@ -273,6 +353,26 @@ func (h *AskHandlers) seerrDecide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.seerrRequest(w, r)
+}
+
+func (h *AskHandlers) seerrRetryRequest(w http.ResponseWriter, r *http.Request) {
+	if !mayApprove(r) {
+		webserver.Fail(w, http.StatusForbidden, "your account may not retry requests")
+		return
+	}
+	v, ok := h.seerrRequestByID(w, r)
+	if !ok || (h.PartOff != nil && h.PartOff(w, v.Kind)) {
+		return
+	}
+	err := h.Svc.RetryFailed(r.Context(), v.ID, h.Person(r))
+	switch {
+	case errors.Is(err, ErrNotOpen):
+		webserver.Fail(w, http.StatusConflict, "only failed requests can be retried")
+	case err != nil:
+		h.askError(w, err)
+	default:
+		h.seerrRequest(w, r)
+	}
 }
 
 func (h *AskHandlers) seerrQuota(w http.ResponseWriter, r *http.Request) {

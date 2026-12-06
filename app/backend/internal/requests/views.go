@@ -91,6 +91,8 @@ type View struct {
 	// OwnedOn names the media servers that already hold an open plain ask's
 	// title in a library counted as owned, so it need not be approved.
 	OwnedOn []string `json:"owned_on,omitempty"`
+
+	updatedAt time.Time
 }
 
 // Views reads asks matching where (SQL on asks a), newest first.
@@ -129,7 +131,7 @@ func (s *Service) Views(ctx context.Context, where string, args ...any) ([]View,
 	}
 	for _, a := range as {
 		v := View{ID: a.ID, Kind: a.Kind, TMDBID: a.TMDBID, Ref: a.Ref, Seasons: a.Seasons, FutureOnly: a.FutureOnly, FourK: a.FourK, Quality: a.Quality, Name: a.Name, Year: a.Year, Poster: a.Poster, State: a.State, StateLabel: StateLabels[a.State],
-			TitleID: a.TitleID, AskedBy: Who{ID: a.AskedBy, Name: userName(a.AskedBy)}, AskedAt: a.AskedAt, DecidedAt: a.DecidedAt, Note: a.Note,
+			TitleID: a.TitleID, AskedBy: Who{ID: a.AskedBy, Name: userName(a.AskedBy)}, AskedAt: a.AskedAt, updatedAt: a.UpdatedAt, DecidedAt: a.DecidedAt, Note: a.Note,
 			AutoApproved: a.AutoApproved, AvailableAt: a.AvailableAt, People: []Asker{}}
 		if a.ViaPlugin != nil {
 			v.ViaPlugin = *a.ViaPlugin

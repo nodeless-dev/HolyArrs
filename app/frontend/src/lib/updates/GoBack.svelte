@@ -2,7 +2,7 @@
 	import Words from '#lib/ui/Words.svelte';
 	import { t } from '#lib/core/i18n/i18n.svelte.ts';
 	import Button from '#lib/ui/Button.svelte';
-	import { IMAGE, goBackBackup, imageTag, type BackupRow } from './update-notice.ts';
+	import { goBackBackup, imageTag, rollbackImage, type BackupRow } from './update-notice.ts';
 	import { api } from '../core/api.ts';
 	import { dateTime } from '../core/format.ts';
 	import { toasts } from '../core/toasts.svelte.ts';
@@ -30,13 +30,14 @@
 
 {#if goBack?.from_version}
 	{@const tag = imageTag(goBack.from_version)}
+	{@const image = rollbackImage(goBack.from_version)}
 	<section class="st-plate go-back" aria-labelledby="s-goback" data-testid="go-back">
 		<h2 id="s-goback">{t('updates.goBack.title', { version: goBack.from_version })}</h2>
 		<p>{t('updates.goBack.intro', { version: goBack.to_version ?? '', when: dateTime(goBack.created_at) })}</p>
 		<ol>
 			<li>
 				{t('updates.goBack.step1a')}
-				<span class="cmd"><code data-testid="go-back-image">{IMAGE}:{tag}</code><Button variant="plain" size="sm" type="button" onclick={() => copy(`${IMAGE}:${tag}`)} aria-label={t('updates.goBack.copyImage')}>{t('updates.goBack.copy')}</Button></span>
+				<span class="cmd"><code data-testid="go-back-image">{image}</code><Button variant="plain" size="sm" type="button" onclick={() => copy(image)} aria-label={t('updates.goBack.copyImage')}>{t('updates.goBack.copy')}</Button></span>
 				<Words key="updates.goBack.step1b" vars={{ tag }} />
 			</li>
 			<li><Words key="updates.goBack.step2" /></li>

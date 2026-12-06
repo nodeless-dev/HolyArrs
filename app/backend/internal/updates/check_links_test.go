@@ -147,3 +147,31 @@ func TestForkReleaseFeedDiscardsOfficialNotice(t *testing.T) {
 		t.Fatalf("official link accepted: %+v", info)
 	}
 }
+
+func TestForkReleaseFeedSelectsReleaseChannel(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	f := newFeed(t)
+	w.e.ReleaseRepository = ForkRepository
+	w.e.ReleaseFeed = f.srv.URL
+	w.e.ListKeys = []PublicKey{}
+	w.e.Version = "2.0.0"
+	f.body = `[
+		{"tag_name":"v9.0.0","draft":true},
+		{"tag_name":"v2.1.0"},
+		{"tag_name":"v2.3.0-rc.1","prerelease":true},
+		{"tag_name":"v2.2.0","html_url":"https://github.com/nodeless-dev/HolyArrs/releases/tag/v2.2.0"}
+	]`
+	if err := w.e.saveSetting(ctx, settingUpdateURL, DefaultURL); err != nil {
+		t.Fatal(err)
+	}
+	if info := w.e.CheckUpdate(ctx); info.Latest != "v2.2.0" || !info.Newer || info.Link == "" {
+		t.Fatalf("stable channel: %+v", info)
+	}
+	if err := w.e.saveSetting(ctx, settingUpdatePre, "true"); err != nil {
+		t.Fatal(err)
+	}
+	if info := w.e.CheckUpdate(ctx); info.Latest != "v2.3.0-rc.1" || !info.Newer {
+		t.Fatalf("prerelease channel: %+v", info)
+	}
+}

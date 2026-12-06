@@ -1,8 +1,10 @@
 package accounts
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -11,14 +13,20 @@ import (
 
 const (
 	SeerrLoginPath        = "/seer/api/v1/auth/jellyfin"
+	SeerrPlexLoginPath    = "/seer/api/v1/auth/plex"
+	SeerrLocalLoginPath   = "/seer/api/v1/auth/local"
+	SeerrLogoutPath       = "/seer/api/v1/auth/logout"
 	SeerrQuickStartPath   = SeerrLoginPath + "/quickconnect/initiate"
+	SeerrQuickCheckPath   = SeerrLoginPath + "/quickconnect/check"
 	SeerrQuickFinishPath  = SeerrLoginPath + "/quickconnect/authenticate"
 	SeerrImagePrefix      = "/seer/imageproxy/tmdb/t/p/"
 	SeerrImagePath        = SeerrImagePrefix + "{size}/{file}"
 	SeerrJellyfinUserPath = "/seer/api/v1/user/jellyfin/{jellyfinID}"
 )
 
-func seerrSignIn(path string) bool { return path == SeerrLoginPath || path == SeerrQuickFinishPath }
+func seerrSignIn(path string) bool {
+	return path == SeerrLoginPath || path == SeerrQuickFinishPath || path == SeerrLocalLoginPath || path == SeerrPlexLoginPath
+}
 
 func seerrPath(path string) bool { return strings.HasPrefix(path, "/seer/api/v1/") }
 
@@ -29,11 +37,107 @@ func requestCSRF(r *http.Request) string {
 	return r.Header.Get("XSRF-TOKEN")
 }
 
-// SeerrLogin uses the configured Jellyfin sign-in provider and the same
+// SeerrLogin uses a configured media server provider and the same
 // membership rules, attempt limits and session lifecycle as the web app.
 func (a *Auth) SeerrLogin(w http.ResponseWriter, r *http.Request) {
-	r.SetPathValue("kind", ProviderJellyfin)
-	a.mediaServerLogin(w, r)
+	c, ok := readCreds(w, r)
+	if !ok {
+		return
+	}
+	kind := ProviderJellyfin
+	switch string(c.ServerType) {
+	case "", "null":
+		if !a.way(r.Context(), ProviderJellyfin).On && a.way(r.Context(), ProviderEmby).On {
+			kind = ProviderEmby
+		}
+	case "2", `"Jellyfin"`:
+	case "3", `"Emby"`:
+		kind = ProviderEmby
+	default:
+		fail(w, http.StatusBadRequest, "serverType must be Jellyfin (2) or Emby (3)")
+		return
+	}
+	v, ok := a.mediaWay(w, r, kind)
+	if !ok {
+		return
+	}
+	got, pl, ok := a.checkMediaServerCredentials(w, r, kind, v, c)
+	a.finishMediaServerLogin(w, r, kind, v, got, pl, ok)
+}
+
+func (a *Auth) SeerrLocalLogin(w http.ResponseWriter, r *http.Request) {
+	a.login(w, r)
+}
+
+func (a *Auth) SeerrMediaServerType(ctx context.Context) int {
+	switch {
+	case a.way(ctx, ProviderJellyfin).On:
+		return 2
+	case a.way(ctx, ProviderEmby).On:
+		return 3
+	case a.way(ctx, ProviderPlex).On:
+		return 1
+	default:
+		return 2
+	}
+}
+
+func (a *Auth) SeerrPlexLogin(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	v := a.way(ctx, ProviderPlex)
+	if !v.On {
+		fail(w, http.StatusNotFound, "sign-in with Plex is off")
+		return
+	}
+	var body struct{ AuthToken string }
+	if !webserver.Decode(w, r, &body, "send a Plex authToken") {
+		return
+	}
+	if len(body.AuthToken) == 0 || len(body.AuthToken) > 1024 || strings.ContainsAny(body.AuthToken, " \t\r\n") {
+		fail(w, http.StatusBadRequest, "invalid Plex authToken")
+		return
+	}
+	ip, alt, sure := a.signInKeys(r)
+	a.mu.Lock()
+	wait := max(a.signInWait(ip, "", sure), a.altWait(alt))
+	var marks []failMark
+	if wait == 0 {
+		marks = a.markFails(ip, alt)
+		a.noteFail(ip, alt, "")
+	}
+	a.mu.Unlock()
+	if wait > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		fail(w, http.StatusTooManyRequests, "too many failed sign-ins; wait a little and try again")
+		return
+	}
+	hdr := a.plexHeaders(ctx)
+	hdr["X-Plex-Token"] = body.AuthToken
+	var user plexMe
+	status, err := a.serverFetch(ctx, http.MethodGet, a.plexURL+"/api/v2/user", hdr, nil, &user)
+	switch {
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+		fail(w, http.StatusUnauthorized, "Plex did not accept the credentials")
+	case err != nil || status != http.StatusOK || user.ID <= 0:
+		fail(w, http.StatusBadGateway, "Plex could not verify the account")
+	default:
+		a.undoFail(marks)
+		a.finishPlexSignIn(w, r, v, user, hdr, "", place{ip, "", sure})
+	}
+}
+
+func (a *Auth) SeerrLogout(w http.ResponseWriter, r *http.Request) {
+	who, _ := webserver.From(r.Context())
+	if who.Via != "session" {
+		fail(w, http.StatusUnauthorized, "sign in first")
+		return
+	}
+	if err := a.endSession(w, r); err != nil {
+		serverError(w, "seerr sign-out", err)
+		return
+	}
+	a.setSeerrCSRF(w, r, "", -1)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 func seerrUser(who webserver.Caller) map[string]any {
@@ -50,17 +154,26 @@ func seerrUser(who webserver.Caller) map[string]any {
 			permissions |= pair.bit
 		}
 	}
+	userType := 3
+	switch who.AuthMethod {
+	case AuthMethodLocalPassword, AuthMethodLocalSetup:
+		userType = 2
+	case ProviderEmby:
+		userType = 4
+	case ProviderPlex:
+		userType = 1
+	}
 	return map[string]any{"id": who.UserID, "username": who.Name, "displayName": who.Name,
-		"permissions": permissions, "userType": 3, "avatar": "", "requestCount": 0}
+		"permissions": permissions, "userType": userType, "avatar": "", "requestCount": 0}
 }
 
-func (a *Auth) seerrSignedIn(w http.ResponseWriter, r *http.Request, id int64, name, csrf string) {
+func (a *Auth) seerrSignedIn(w http.ResponseWriter, r *http.Request, id int64, name, csrf, method string) {
 	role, _, perms, _, _, err := userForEdit(r.Context(), a.s.Read(), id)
 	if err != nil {
 		serverError(w, "seerr sign-in", err)
 		return
 	}
-	who := webserver.Caller{UserID: id, Name: name, Role: role}
+	who := webserver.Caller{UserID: id, Name: name, Role: role, AuthMethod: method}
 	a.fill(&who, perms)
 	a.setSeerrCSRF(w, r, csrf, int(AbsoluteTimeout.Seconds()))
 	writeJSON(w, http.StatusOK, seerrUser(who))
@@ -78,6 +191,60 @@ func (a *Auth) SeerrMe(w http.ResponseWriter, r *http.Request) {
 
 func (a *Auth) SeerrQuickStart(w http.ResponseWriter, r *http.Request) {
 	a.seerrQuick(w, r, "/QuickConnect/Initiate", nil)
+}
+
+func (a *Auth) SeerrQuickCheck(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	secret := r.URL.Query().Get("secret")
+	if len(secret) == 0 || len(secret) > 256 {
+		fail(w, http.StatusBadRequest, "invalid Quick Connect secret")
+		return
+	}
+	v, ok := a.mediaWay(w, r, ProviderJellyfin)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	ip, alt, sure := a.signInKeys(r)
+	ip = "quick-check:" + ip
+	if alt != "" {
+		alt = "quick-check:" + alt
+	}
+	a.mu.Lock()
+	wait := max(a.signInWait(ip, "", sure), a.altWait(alt))
+	var marks []failMark
+	if wait == 0 {
+		marks = a.markFails(ip, alt)
+		a.noteFail(ip, alt, "")
+	}
+	a.mu.Unlock()
+	if wait > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		fail(w, http.StatusTooManyRequests, "too many Quick Connect attempts")
+		return
+	}
+	select {
+	case a.checks <- struct{}{}:
+		defer func() { <-a.checks }()
+	case <-ctx.Done():
+		return
+	}
+	authz := fmt.Sprintf(`MediaBrowser Client="%s", Device="%s", DeviceId="%s", Version="1"`, product, product, a.clientID(ctx))
+	address := v.URL + "/QuickConnect/Connect?" + url.Values{"secret": {secret}}.Encode()
+	var got struct{ Authenticated *bool }
+	status, err := a.serverFetch(ctx, http.MethodGet, address, map[string]string{"Authorization": authz}, nil, &got)
+	switch {
+	case status == http.StatusNotFound || status == http.StatusUnauthorized:
+		fail(w, http.StatusNotFound, "Quick Connect session not found or expired")
+	case err != nil || status != http.StatusOK || got.Authenticated == nil:
+		if ctx.Err() == nil {
+			a.undoFail(marks)
+		}
+		fail(w, http.StatusBadGateway, "Jellyfin did not provide the Quick Connect status")
+	default:
+		a.undoFail(marks)
+		writeJSON(w, http.StatusOK, map[string]bool{"authenticated": *got.Authenticated})
+	}
 }
 
 func (a *Auth) SeerrQuickFinish(w http.ResponseWriter, r *http.Request) {

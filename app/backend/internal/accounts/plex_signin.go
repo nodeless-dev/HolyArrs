@@ -135,8 +135,17 @@ func (a *Auth) plexFinish(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	a.finishPlexSignIn(w, r, v, user, hdr, tok, place{})
+}
+
+func (a *Auth) finishPlexSignIn(w http.ResponseWriter, r *http.Request, v WayView, user plexMe, hdr map[string]string, keepToken string, pl place) {
+	ctx := r.Context()
 	extID := strconv.FormatInt(user.ID, 10)
 	mayJoin := allowed(v, user.Username, user.Email)
+	fetch := a.fetch
+	if r.URL.Path == SeerrPlexLoginPath {
+		fetch = a.serverFetch
+	}
 	// shares says whether the person shares the owner's server.
 	shares := func() (bool, error) {
 		var res []struct {
@@ -144,7 +153,7 @@ func (a *Auth) plexFinish(w http.ResponseWriter, r *http.Request) {
 			Provides         string `json:"provides"`
 			Owned            bool   `json:"owned"`
 		}
-		code, err := a.fetch(ctx, http.MethodGet, a.plexURL+"/api/v2/resources?includeHttps=1", hdr, nil, &res)
+		code, err := fetch(ctx, http.MethodGet, a.plexURL+"/api/v2/resources?includeHttps=1", hdr, nil, &res)
 		if err != nil || code/100 != 2 {
 			log.Printf("auth: plex resources: status %d: %v", code, err)
 			return false, errPlexServers
@@ -178,10 +187,10 @@ func (a *Auth) plexFinish(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadGateway, "Plex did not list your servers; try again")
 		return
 	}
-	if err == nil {
-		a.keepPlexToken(ctx, id, extID, tok) // for their Plex watchlist
+	if err == nil && keepToken != "" {
+		a.keepPlexToken(ctx, id, extID, keepToken) // for their Plex watchlist
 	}
-	a.outsideDone(w, r, ProviderPlex, id, name, err, place{})
+	a.outsideDone(w, r, ProviderPlex, id, name, err, pl)
 }
 
 // plexUser asks Plex who a confirmed PIN's token belongs to. It returns the

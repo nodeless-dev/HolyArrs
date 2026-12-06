@@ -5,7 +5,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -104,8 +106,10 @@ func TestLidarrLibraryReadsExistingMusic(t *testing.T) {
 	root := t.TempDir()
 	now := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 	release := now.AddDate(-1, 0, 0)
-	var artist, album, folder, pressing, alternate, rules, file, loose int64
-	var tracks []int64
+	var artist, album, folder, pressing, alternate, rules, file, loose, tagID int64
+	var tracks, slots []int64
+	var download int64
+	const releaseName = "Example Artist - Existing Album (2025) [FLAC]"
 	if err := st.Write(ctx, func(tx *sql.Tx) error {
 		add := func(table string, row any) int64 {
 			t.Helper()
@@ -124,6 +128,14 @@ func TestLidarrLibraryReadsExistingMusic(t *testing.T) {
 			Kind: "artist", State: "active", Status: "running", MetadataSource: "musicbrainz", WhyAdded: "by_hand", ReleaseGate: "released", NewPartsPolicy: "future_only", GateDriver: "none",
 			Name: "Example Artist", SortName: "Example Artist", SourceIDs: map[string]string{"musicbrainz": artistMBID},
 		})
+		var err error
+		tagID, err = insertTag(tx, "example", now)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO compat_title_tags(title_id, tag_id) VALUES (?, ?)", artist, tagID); err != nil {
+			return err
+		}
 		version := add("versions", &mediafiles.Version{TitleID: artist, Label: "Main", FolderName: "Example Artist", LibraryFolderID: folder, PickRulesID: rules, IsMain: true})
 		album = add("parts", &mediafiles.Part{TitleID: artist, Kind: "album", Name: "Existing Album", SourceIDs: map[string]string{"musicbrainz": albumMBID},
 			ReleaseType: ptr("album"), ReleaseDate: &release, Included: true, KeepUpToDate: true})
@@ -138,13 +150,21 @@ func TestLidarrLibraryReadsExistingMusic(t *testing.T) {
 		for i, name := range []string{"Track A", "Track B"} {
 			item := add("items", &mediafiles.Item{TitleID: artist, PartID: &album, Kind: "track", Name: &name, KeepUpToDate: true, Numbers: mediafiles.Numbers{Disc: ptr(1), Track: ptr(i + 1)}, LengthMS: ptr(42000)})
 			tracks = append(tracks, item)
-			add("slots", &mediafiles.Slot{ItemID: item, VersionID: version, State: mediafiles.SlotInLibrary, FileID: &file})
+			slot := add("slots", &mediafiles.Slot{ItemID: item, VersionID: version, State: mediafiles.SlotInLibrary, FileID: &file})
+			slots = append(slots, slot)
 		}
+		source := add("sources", &domain.Source{Name: "Music Indexer", URL: "http://example.test", Protocol: "torrent", Format: "torznab", State: "enabled"})
+		found := add("releases", &domain.Release{SourceID: source, Name: releaseName, LinkRef: "identifier", Protocol: "torrent", Size: 128, FoundBy: "feed", State: "chosen"})
+		downloader := add("downloaders", &domain.Downloader{Name: "Client", Adapter: "qbittorrent", Protocol: "torrent", URL: "http://example.test", State: "ok", AfterImport: "leave"})
+		download = add("downloads", &domain.Download{DownloaderID: downloader, ReleaseID: &found, SlotIDs: slots, ExternalID: "music-download", State: "downloading",
+			Progress: 0.5, StartedBy: domain.System})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	srv := Lidarr(Deps{Store: st, Library: &library.Service{Store: st, Queue: jobs.New(st, jobs.Options{}), Now: func() time.Time { return now }}, Now: func() time.Time { return now }})
+	jobQueue := jobs.New(st, jobs.Options{})
+	service := &library.Service{Store: st, Queue: jobQueue, Now: func() time.Time { return now }}
+	srv := Lidarr(Deps{Store: st, Library: service, Now: func() time.Time { return now }})
 	get := func(path string, code int, out any) {
 		t.Helper()
 		rec := httptest.NewRecorder()
@@ -177,6 +197,123 @@ func TestLidarrLibraryReadsExistingMusic(t *testing.T) {
 	get("/artist?mbId=bad", 400, nil)
 	get("/artist/999999", 404, nil)
 
+	type metadataProfile struct {
+		ID                int
+		PrimaryAlbumTypes []struct {
+			AlbumType struct {
+				ID   int
+				Name string
+			}
+			Allowed bool
+		}
+	}
+	var metadataProfiles []metadataProfile
+	get("/metadataprofile", 200, &metadataProfiles)
+	if len(metadataProfiles) != 1 || metadataProfiles[0].ID != lidarrDefaultMetadataProfileID ||
+		len(metadataProfiles[0].PrimaryAlbumTypes) != 5 || !metadataProfiles[0].PrimaryAlbumTypes[4].Allowed {
+		t.Fatalf("metadata profiles: %+v", metadataProfiles)
+	}
+	var currentMetadataProfile metadataProfile
+	get("/metadataprofile/"+itoa(lidarrDefaultMetadataProfileID), 200, &currentMetadataProfile)
+	if currentMetadataProfile.ID != lidarrDefaultMetadataProfileID {
+		t.Fatalf("metadata profile: %+v", currentMetadataProfile)
+	}
+	get("/metadataprofile/schema", 200, &currentMetadataProfile)
+	if currentMetadataProfile.ID != 0 || currentMetadataProfile.PrimaryAlbumTypes[4].Allowed || currentMetadataProfile.PrimaryAlbumTypes[4].AlbumType.Name != "Album" {
+		t.Fatalf("metadata schema: %+v", currentMetadataProfile)
+	}
+	get("/metadataprofile/999999", 404, nil)
+	var tagDetail struct{ ArtistIDs []int64 }
+	get("/tag/detail/"+itoa(tagID), 200, &tagDetail)
+	if !slices.Equal(tagDetail.ArtistIDs, []int64{artist}) {
+		t.Fatalf("artist tag: %+v", tagDetail)
+	}
+	get("/tag/detail/999999", 404, nil)
+
+	type musicQueueRow struct {
+		ID, ArtistID, AlbumID, Sizeleft int64
+		TrackFileCount                  *int
+		Artist, Album                   map[string]any
+	}
+	var queue struct {
+		TotalRecords  int
+		SortDirection string
+		Records       []musicQueueRow
+	}
+	get("/queue?artistIds="+itoa(artist)+"&protocol=torrent&quality=6&includeArtist=true&includeAlbum=true", 200, &queue)
+	if queue.TotalRecords != 1 || queue.SortDirection != "ascending" || len(queue.Records) != 1 {
+		t.Fatalf("music queue: %+v", queue)
+	}
+	queued := queue.Records[0]
+	if queueDownload(queued.ID) != download || queued.ArtistID != artist || queued.AlbumID != album || queued.Sizeleft != 64 ||
+		queued.TrackFileCount == nil || *queued.TrackFileCount != 2 || queued.Artist["id"] != float64(artist) || queued.Album["id"] != float64(album) {
+		t.Fatalf("music queue row: %+v", queued)
+	}
+	get("/queue?quality=1", 200, &queue)
+	if len(queue.Records) != 0 {
+		t.Fatalf("queue ignored quality: %+v", queue)
+	}
+	var queueDetails []musicQueueRow
+	get("/queue/details?albumIds="+itoa(album), 200, &queueDetails)
+	if len(queueDetails) != 1 || queueDetails[0].ID != queued.ID {
+		t.Fatalf("queue details: %+v", queueDetails)
+	}
+	var queueStatus struct{ Count int }
+	get("/queue/status", 200, &queueStatus)
+	if queueStatus.Count != 1 {
+		t.Fatalf("queue status: %+v", queueStatus)
+	}
+	for _, trial := range []struct {
+		handler http.Handler
+		path    string
+		status  int
+	}{
+		{srv, "/lidarr/api/v1/queue/" + itoa(queued.ID), 503}, // matched, but no downloader manager in this test
+		{srv, "/lidarr/api/v1/queue/" + itoa(queued.ID) + "?changeCategory=true", 422},
+		{Radarr(Deps{Store: st}), "/radarr/api/v3/queue/" + itoa(queued.ID), 404},
+	} {
+		rec := httptest.NewRecorder()
+		trial.handler.ServeHTTP(rec, httptest.NewRequest("DELETE", trial.path, nil))
+		if rec.Code != trial.status {
+			t.Fatalf("DELETE %s: %d want %d, %s", trial.path, rec.Code, trial.status, rec.Body)
+		}
+	}
+
+	for _, event := range []*domain.Event{
+		{Kind: "download_sent", At: now.Add(-time.Hour), TitleID: &artist, SlotID: &slots[0], DownloadID: &download, Data: map[string]any{"release": releaseName}},
+		{Kind: "import_done", At: now, TitleID: &artist, SlotID: &slots[1], Data: map[string]any{"release": releaseName}},
+	} {
+		if err := st.AddEvent(ctx, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type musicHistoryRow struct {
+		EventType, DownloadID string
+		Artist, Album, Track  map[string]any
+	}
+	var history struct {
+		TotalRecords int
+		Records      []musicHistoryRow
+	}
+	get("/history?eventType=1&artistIds="+itoa(artist)+"&albumId="+itoa(album)+"&downloadId=music-download&quality=6&includeArtist=true&includeAlbum=true", 200, &history)
+	if history.TotalRecords != 1 || len(history.Records) != 1 {
+		t.Fatalf("music history: %+v", history)
+	}
+	grab := history.Records[0]
+	if grab.EventType != "grabbed" || grab.DownloadID != "MUSIC-DOWNLOAD" || grab.Album["id"] != float64(album) || grab.Artist["id"] != float64(artist) {
+		t.Fatalf("grab history: %+v", grab)
+	}
+	var imported []musicHistoryRow
+	get("/history/artist?artistId="+itoa(artist)+"&eventType=3&includeTrack=true", 200, &imported)
+	if len(imported) != 1 || imported[0].EventType != "trackFileImported" || imported[0].Track["id"] != float64(tracks[1]) {
+		t.Fatalf("import history: %+v", imported)
+	}
+	get("/history/since?date="+now.Format(time.RFC3339), 200, &imported)
+	if len(imported) != 1 || imported[0].EventType != "trackFileImported" {
+		t.Fatalf("recent music history: %+v", imported)
+	}
+	get("/history/artist?artistId=999999", 404, nil)
+
 	type albumResponse struct {
 		ID             int64
 		Title          string
@@ -206,6 +343,26 @@ func TestLidarrLibraryReadsExistingMusic(t *testing.T) {
 	get("/album/"+itoa(album), 200, &detail)
 	if detail.ID != album || detail.Artist.ID != artist {
 		t.Fatalf("album detail: %+v", detail)
+	}
+	get("/calendar/"+itoa(album), 200, &detail)
+	calendar := "/calendar?start=" + release.Format(time.DateOnly) + "&end=" + release.Format(time.DateOnly)
+	var upcoming []struct {
+		albumResponse
+		Artist struct{ ID int64 }
+	}
+	get(calendar, 200, &upcoming)
+	if len(upcoming) != 0 {
+		t.Fatalf("calendar included an unmonitored artist: %+v", upcoming)
+	}
+	for _, tags := range []string{"example", itoa(tagID)} {
+		get(calendar+"&unmonitored=true&includeArtist=true&tags="+tags, 200, &upcoming)
+		if len(upcoming) != 1 || upcoming[0].ID != album || upcoming[0].Artist.ID != artist {
+			t.Fatalf("calendar with tag %s: %+v", tags, upcoming)
+		}
+	}
+	get(calendar+"&unmonitored=true&tags=unrelated", 200, &upcoming)
+	if len(upcoming) != 0 {
+		t.Fatalf("calendar included an unrelated tag: %+v", upcoming)
 	}
 
 	type trackResponse struct {
@@ -402,6 +559,78 @@ func TestLidarrLibraryReadsExistingMusic(t *testing.T) {
 	checkMonitored(false)
 	get(path, 200, nil)
 
+	artistPath := "/artist/" + itoa(artist)
+	profileUpdate, err := library.CreatePickRules(ctx, st, library.PickRulesInput{Name: "Compatible audio", Kinds: []string{"music"}, Body: mediafiles.LosslessFirst()}, domain.System)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(artistPath, map[string]any{"id": artist + 1}, 400)
+	put(artistPath, map[string]any{"monitored": true, "monitorNewItems": "bad", "tags": []int64{}}, 400)
+	put(artistPath, map[string]any{"monitored": true, "qualityProfileId": 999999, "tags": []int64{}}, 400)
+	var edited struct {
+		Monitored        bool
+		MonitorNewItems  string
+		QualityProfileID int64
+		Tags             []int64
+	}
+	get(artistPath, 200, &edited)
+	if edited.Monitored || edited.MonitorNewItems != "new" || !slices.Equal(edited.Tags, []int64{tagID}) {
+		t.Fatalf("rejected artist edit changed state: %+v", edited)
+	}
+	rec = put(artistPath, map[string]any{"monitored": true, "monitorNewItems": "none", "qualityProfileId": profileUpdate.ID,
+		"metadataProfileId": lidarrDefaultMetadataProfileID, "rootFolderPath": root, "path": filepath.Join(root, "Example Artist"), "tags": []int64{}}, 202)
+	if err := json.Unmarshal(rec.Body.Bytes(), &edited); err != nil || !edited.Monitored || edited.MonitorNewItems != "none" ||
+		edited.QualityProfileID != profileUpdate.ID || len(edited.Tags) != 0 {
+		t.Fatalf("artist edit: %s (%v)", rec.Body, err)
+	}
+	checkMonitored(false)
+
+	newRoot := t.TempDir()
+	if _, err := library.AddFolder(ctx, st, library.FolderInput{Path: newRoot, Kind: "music"}, nil, domain.System); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "Example Artist"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"tracks.flac", "unmapped.flac"} {
+		if err := os.WriteFile(filepath.Join(root, "Example Artist", name), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(artistPath, map[string]any{"rootFolderPath": newRoot, "path": filepath.Join(newRoot, "Example Artist")}, 409)
+	put(artistPath+"?moveFiles=true", map[string]any{"rootFolderPath": newRoot, "path": filepath.Join(newRoot, "different")}, 400)
+	put(artistPath+"?moveFiles=true", map[string]any{"path": filepath.Join(newRoot, "Example Artist")}, 202)
+	service.Register(jobQueue)
+	if err := jobQueue.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(jobQueue.Stop)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var state string
+		err := st.Read().QueryRow("SELECT state FROM jobs WHERE kind = ? ORDER BY id DESC LIMIT 1", library.KindMoveTitle).Scan(&state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state == "done" {
+			break
+		}
+		if state == "failed" || time.Now().After(deadline) {
+			t.Fatalf("artist move job state: %s", state)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	for _, name := range []string{"tracks.flac", "unmapped.flac"} {
+		data, err := os.ReadFile(filepath.Join(newRoot, "Example Artist", name))
+		if err != nil || string(data) != name {
+			t.Fatalf("artist file after move: %q, %v", data, err)
+		}
+	}
+	var moved struct{ RootFolderPath string }
+	get(artistPath, 200, &moved)
+	if moved.RootFolderPath != newRoot {
+		t.Fatalf("artist root after move: %q want %q", moved.RootFolderPath, newRoot)
+	}
 }
 
 type lidarrArtistSource struct {
@@ -456,20 +685,22 @@ func TestLidarrLookupAndAddArtist(t *testing.T) {
 		t.Fatalf("lookup: %s (%v)", w.Body, err)
 	}
 	body, err := json.Marshal(map[string]any{"foreignArtistId": mbid, "rootFolderPath": root, "monitored": false, "monitorNewItems": "new",
-		"addOptions": map[string]any{"monitor": "none"}})
+		"metadataProfileId": lidarrDefaultMetadataProfileID, "addOptions": map[string]any{"monitor": "none"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	w = send("POST", "/artist", string(body), 201)
 	var added struct {
-		ID              int64
-		ForeignArtistID string
-		Monitored       bool
-		MonitorNewItems string
-		RootFolderPath  string
+		ID                int64
+		ForeignArtistID   string
+		Monitored         bool
+		MonitorNewItems   string
+		RootFolderPath    string
+		MetadataProfileID int
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &added); err != nil || added.ID <= 0 || added.ForeignArtistID != mbid || added.Monitored ||
-		added.MonitorNewItems != "new" || added.RootFolderPath != root || w.Header().Get("Location") != "/lidarr/api/v1/artist/"+itoa(added.ID) {
+		added.MonitorNewItems != "new" || added.RootFolderPath != root || added.MetadataProfileID != lidarrDefaultMetadataProfileID ||
+		w.Header().Get("Location") != "/lidarr/api/v1/artist/"+itoa(added.ID) {
 		t.Fatalf("add artist: %s (%v)", w.Body, err)
 	}
 	send("GET", "/artist/"+itoa(added.ID), "", 200)

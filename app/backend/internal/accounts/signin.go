@@ -24,8 +24,12 @@ func (a *Auth) login(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	badPassword := http.StatusUnauthorized
+	if r.URL.Path == SeerrLocalLoginPath {
+		badPassword = http.StatusForbidden
+	}
 	if len(c.Name) > 64 { // no account has a longer name; keeps the back-off map small
-		fail(w, http.StatusUnauthorized, "wrong name or password")
+		fail(w, badPassword, "wrong name or password")
 		return
 	}
 	ipKey, altKey, sure := a.signInKeys(r)
@@ -78,7 +82,7 @@ func (a *Auth) login(w http.ResponseWriter, r *http.Request) {
 			how = "turned off"
 		}
 		a.failedEvent(r, who, how)
-		fail(w, http.StatusUnauthorized, "wrong name or password")
+		fail(w, badPassword, "wrong name or password")
 		return
 	}
 	a.mu.Lock()
@@ -203,7 +207,7 @@ func (a *Auth) startSessionIn(w http.ResponseWriter, r *http.Request, userID int
 	a.setCookie(w, r, tok, int(AbsoluteTimeout.Seconds()))
 	a.event(r, domain.Actor{Kind: "user", ID: userID}, "signed_in", name+" signed in", map[string]any{"name": name, "method": method})
 	if seerrSignIn(r.URL.Path) {
-		a.seerrSignedIn(w, r, userID, name, csrf)
+		a.seerrSignedIn(w, r, userID, name, csrf, method)
 		return
 	}
 	writeJSON(w, code, map[string]string{"name": name, "csrf": csrf})
@@ -280,18 +284,24 @@ func (a *Auth) session(w http.ResponseWriter, r *http.Request) (webserver.Caller
 }
 
 func (a *Auth) logout(w http.ResponseWriter, r *http.Request) {
+	_ = a.endSession(w, r)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *Auth) endSession(w http.ResponseWriter, r *http.Request) error {
 	if who, ok := webserver.From(r.Context()); ok && who.UserID != 0 {
 		a.event(r, webserver.Actor(r.Context()), "signed_out", who.Name+" signed out", map[string]any{"name": who.Name})
 	}
+	var removeErr error
 	if ck, err := sessionCookie(r); err == nil {
-		_ = a.s.WriteCore(r.Context(), func(tx *sql.Tx) error {
+		removeErr = a.s.WriteCore(r.Context(), func(tx *sql.Tx) error {
 			return deletePresentedFamily(tx, ck.Value)
 		})
 	}
 	a.setCookie(w, r, "", -1)
 	// The browser drops what it kept for this person, such as Explore rows.
 	w.Header().Set("Clear-Site-Data", `"cache"`)
-	w.WriteHeader(http.StatusNoContent)
+	return removeErr
 }
 
 func (a *Auth) me(w http.ResponseWriter, r *http.Request) {

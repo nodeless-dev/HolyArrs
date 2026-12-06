@@ -22,7 +22,10 @@ type creds struct {
 	Username string `json:"username"`
 	Name     string `json:"name"`
 	Password string `json:"password"`
-	Code     string `json:"code,omitempty"` // ignored; first run needs no code
+	Email    string `json:"email"`
+	// Seerr uses this selector on its Jellyfin and Emby sign-in route.
+	ServerType json.RawMessage `json:"serverType"`
+	Code       string          `json:"code,omitempty"` // ignored; first run needs no code
 	// First run only: the owner's display name, saved with the account.
 	DisplayName string `json:"display_name,omitempty"`
 }
@@ -79,8 +82,11 @@ func readCreds(w http.ResponseWriter, r *http.Request) (creds, bool) {
 		fail(w, http.StatusBadRequest, `send {"name": "...", "password": "..."}`)
 		return c, false
 	}
-	if r.URL.Path == SeerrLoginPath {
+	switch r.URL.Path {
+	case SeerrLoginPath:
 		c.Name = c.Username
+	case SeerrLocalLoginPath:
+		c.Name = c.Email
 	}
 	c.Name = strings.TrimSpace(c.Name)
 	return c, true

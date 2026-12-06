@@ -128,16 +128,24 @@ func (s *Store) RecentEvents(ctx context.Context, limit int) ([]Event, error) {
 	return es, err
 }
 
-// TitleEventsOfKinds lists the Events of these kinds that name a Title,
+// TitleEventsOfKinds lists the Events of these kinds for the given titles,
 // newest first, up to limit. Only the columns History needs are read, and
 // Events allows no more than 500, so this has its own query.
-func (s *Store) TitleEventsOfKinds(ctx context.Context, kinds []string, limit int) ([]Event, error) {
-	args := make([]any, 0, len(kinds)+1)
+func (s *Store) TitleEventsOfKinds(ctx context.Context, titleIDs []int64, kinds []string, limit int) ([]Event, error) {
+	if len(kinds) == 0 || len(titleIDs) == 0 {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(titleIDs)
+	if err != nil {
+		return nil, err
+	}
+	args := make([]any, 0, len(kinds)+2)
+	args = append(args, string(encoded))
 	for _, k := range kinds {
 		args = append(args, k)
 	}
 	args = append(args, limit)
-	rows, err := s.readEv.QueryContext(ctx, "SELECT id, at, kind, title_id, slot_id, download_id, summary, data FROM events WHERE title_id IS NOT NULL AND kind IN ("+
+	rows, err := s.readEv.QueryContext(ctx, "SELECT id, at, kind, title_id, slot_id, download_id, summary, data FROM events WHERE title_id IN (SELECT value FROM json_each(?)) AND kind IN ("+
 		strings.TrimSuffix(strings.Repeat("?,", len(kinds)), ",")+") ORDER BY at DESC, id DESC LIMIT ?", args...)
 	if err != nil {
 		return nil, err

@@ -17,6 +17,7 @@ func (h *handler) configRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /delayprofile/{id}", h.putDelay)
 	mux.HandleFunc("DELETE /delayprofile/{id}", h.deleteDelay)
 	mux.HandleFunc("GET /qualitydefinition", h.listSizes)
+	mux.HandleFunc("GET /qualitydefinition/limits", h.sizeLimits)
 	mux.HandleFunc("GET /qualitydefinition/{id}", h.getSize)
 	mux.HandleFunc("PUT /qualitydefinition/update", h.putSizes)
 	mux.HandleFunc("PUT /qualitydefinition/{id}", h.putSize)
@@ -158,6 +159,14 @@ func (h *handler) listSizes(w http.ResponseWriter, r *http.Request) {
 	if l, ok := h.sizeRows(w, r); ok {
 		writeJSON(w, http.StatusOK, l)
 	}
+}
+
+func (h *handler) sizeLimits(w http.ResponseWriter, _ *http.Request) {
+	maxSize := 2000
+	if h.side == "sonarr" {
+		maxSize = 1000
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"min": 0, "max": maxSize})
 }
 
 func (h *handler) getSize(w http.ResponseWriter, r *http.Request) {

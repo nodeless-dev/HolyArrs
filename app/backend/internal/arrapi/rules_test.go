@@ -2,6 +2,7 @@ package arrapi
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -12,6 +13,116 @@ import (
 	"github.com/HolyArrs/holyarrs/app/backend/internal/core/webserver"
 	"github.com/HolyArrs/holyarrs/app/backend/internal/mediafiles"
 )
+
+func TestQualityProfileSchemaRoundTrip(t *testing.T) {
+	h := newHookRig(t)
+	for _, side := range []string{"radarr", "sonarr"} {
+		t.Run(side, func(t *testing.T) {
+			st, raw := h.do(side, "GET", "qualitydefinition/limits", "")
+			limits := decodeObj(t, st, raw, 200)
+			if num(limits["min"]) != 0 || num(limits["max"]) != map[string]float64{"radarr": 2000, "sonarr": 1000}[side] {
+				t.Fatalf("definition limits: %v", limits)
+			}
+			st, raw = h.do(side, "POST", "customformat", formatBody(0, "Sample format", false,
+				spec("Name", "ReleaseTitleSpecification", false, false, "value", "example")))
+			format := decodeObj(t, st, raw, 201)
+			st, raw = h.do(side, "GET", "qualityProfile/schema", "")
+			profile := decodeObj(t, st, raw, 200)
+			if profile["id"] != float64(0) || profile["name"] != "" || profile["cutoff"] != float64(0) ||
+				profile["upgradeAllowed"] != false || profile["minUpgradeFormatScore"] != float64(1) {
+				t.Fatalf("profile defaults: %v", profile)
+			}
+			entries := profile["formatItems"].([]any)
+			if len(entries) != 1 || entries[0].(obj)["format"] != format["id"] || entries[0].(obj)["score"] != float64(0) {
+				t.Fatalf("format defaults: %v", entries)
+			}
+			_, hasLanguage := profile["language"]
+			if hasLanguage != (side == "radarr") {
+				t.Fatalf("profile language for %s: %v", side, profile["language"])
+			}
+			items := profile["items"].([]any)
+			var leafIDs []int64
+			var groupIDs []int64
+			for _, entry := range items {
+				item := entry.(obj)
+				if item["allowed"] != false {
+					t.Fatalf("schema item came enabled: %v", item)
+				}
+				if q, ok := item["quality"].(obj); ok {
+					leafIDs = append(leafIDs, int64(num(q["id"])))
+					continue
+				}
+				groupID := int64(num(item["id"]))
+				groupIDs = append(groupIDs, groupID)
+				for _, nested := range item["items"].([]any) {
+					child := nested.(obj)
+					if child["allowed"] != false {
+						t.Fatalf("schema child came enabled: %v", child)
+					}
+					leafIDs = append(leafIDs, int64(num(child["quality"].(obj)["id"])))
+					if groupID == 1002 {
+						item["allowed"], child["allowed"] = true, true
+						if side == "sonarr" && (child["minSize"] != float64(4) || child["maxSize"] != float64(130)) {
+							t.Fatalf("Sonarr defaults on WEB 1080p: %v", child)
+						}
+					}
+				}
+			}
+			expected := map[string][]int64{
+				"radarr": {0, 24, 25, 26, 27, 29, 28, 1, 2, 23, 8, 12, 20, 21, 4, 5, 14, 6, 9, 3, 15, 7, 30, 16, 18, 17, 19, 31, 22, 10},
+				"sonarr": {0, 1, 12, 8, 2, 13, 22, 4, 9, 10, 14, 5, 6, 15, 3, 7, 20, 16, 17, 18, 19, 21},
+			}
+			if !slices.Equal(leafIDs, expected[side]) || !slices.Equal(groupIDs, []int64{1000, 1001, 1002, 1003}) {
+				t.Fatalf("quality ordering: %v, groups: %v", leafIDs, groupIDs)
+			}
+			profile["name"], profile["cutoff"], profile["upgradeAllowed"] = side+" schema round trip", 1002, true
+			body, err := json.Marshal(profile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, raw = h.do(side, "POST", "qualityprofile", string(body))
+			added := decodeObj(t, st, raw, 201)
+			id := int64(num(added["id"]))
+			st, raw = h.do(side, "GET", fmt.Sprintf("qualityprofile/%d", id), "")
+			reloaded := decodeObj(t, st, raw, 200)
+			if reloaded["cutoff"] != float64(1002) || reloaded["name"] != profile["name"] {
+				t.Fatalf("stored profile: %v", reloaded)
+			}
+			if got := h.rules(id).Body.GoodEnoughAt; got != "1080p_web" {
+				t.Fatalf("profile cutoff applied to the library: got %s", got)
+			}
+		})
+	}
+}
+
+func TestProfiles_RollsBackWhenResourceSaveFails(t *testing.T) {
+	h := newHookRig(t)
+	const original = "Before rejected update"
+	st, raw := h.do("radarr", "POST", "qualityprofile", radarrProfile(0, original, nil, nil))
+	id := int64(num(decodeObj(t, st, raw, 201)["id"]))
+	before := h.rules(id)
+	err := h.st.Write(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`CREATE TRIGGER reject_profile_write BEFORE INSERT ON compat_profiles
+			WHEN NEW.name = 'Rejected write' BEGIN SELECT RAISE(ABORT, 'test write rejected'); END`)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, out := h.do("radarr", "POST", "qualityprofile", radarrProfile(0, "Rejected write", nil, nil)); st != 500 {
+		t.Fatalf("rejected create: %d %s", st, out)
+	}
+	if st, out := h.do("radarr", "PUT", fmt.Sprintf("qualityprofile/%d", id), radarrProfile(id, "Rejected write", nil, nil)); st != 500 {
+		t.Fatalf("rejected update: %d %s", st, out)
+	}
+	if after := h.rules(id); after.Revision != before.Revision || after.Name != before.Name {
+		t.Fatalf("failed resource write changed the stored rules: %s revision %d", after.Name, after.Revision)
+	}
+	var orphans int
+	if err := h.st.Read().QueryRow("SELECT count(*) FROM pick_rules WHERE name = 'Rejected write'").Scan(&orphans); err != nil || orphans != 0 {
+		t.Fatalf("failed resource write left rules: %d (%v)", orphans, err)
+	}
+}
 
 // The payloads below are shaped as the Profilarr manual describes them:
 // only the keys it sends, fields as name and value pairs, the rename switch
