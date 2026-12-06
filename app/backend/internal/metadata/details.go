@@ -35,6 +35,13 @@ type DetailSeason struct {
 	Year         int `json:"year,omitempty"`
 }
 
+// DetailLanguage records both the language code and its display names.
+type DetailLanguage struct {
+	Code    string `json:"iso_639_1"`
+	Name    string `json:"name"`
+	English string `json:"english_name"`
+}
+
 type tmdbKeyword struct {
 	ID   int64  `json:"id"`
 	Name string `json:"name"`
@@ -81,10 +88,13 @@ type Details struct {
 	ShowType       string `json:"show_type,omitempty"`
 	EpisodeRuntime int    `json:"episode_runtime,omitempty"`
 	// SpokenLanguages are the languages spoken in it, by English name.
-	SpokenLanguages []string `json:"spoken_languages,omitempty"`
+	SpokenLanguages []string         `json:"spoken_languages,omitempty"`
+	LanguageDetails []DetailLanguage `json:"language_details,omitempty"`
 	// Dates are a movie's US release dates (theaters, digital, disc) or a
 	// show's first and last air dates, as YYYY-MM-DD.
-	Dates *DetailDates `json:"dates,omitempty"`
+	// ReleaseDate is the provider's general release date for movies.
+	ReleaseDate string       `json:"release_date,omitempty"`
+	Dates       *DetailDates `json:"dates,omitempty"`
 	// NextEpisode is a show's next episode to air, when TMDB knows one.
 	NextEpisode *DetailNextEpisode `json:"next_episode,omitempty"`
 	Seasons     []DetailSeason     `json:"seasons,omitempty"`
@@ -92,6 +102,7 @@ type Details struct {
 	OriginCountry    []string       `json:"origin_country,omitempty"`
 	OriginalLanguage string         `json:"original_language,omitempty"`
 	Similar          []DiscoverItem `json:"similar"`
+	Related          []DiscoverItem `json:"related,omitempty"`
 	// Backdrops are up to maxBackdrops more wide pictures for the hero's
 	// slow crossfade, best voted first (the main backdrop not repeated).
 	Backdrops []string `json:"backdrops,omitempty"`
@@ -173,6 +184,14 @@ type DetailVideo struct {
 // youTubeKey is the shape of a YouTube video id, so nothing else reaches an embed address.
 var youTubeKey = regexp.MustCompile(`^[A-Za-z0-9_-]{6,20}$`)
 
+// YouTubeURL links to a known video key from a provider.
+func (v DetailVideo) YouTubeURL() string {
+	if !youTubeKey.MatchString(v.Key) {
+		return ""
+	}
+	return "https://www.youtube.com/watch?v=" + v.Key
+}
+
 // Details looks one movie or show up for its page, with credits and the
 // recommended titles.
 func (t *TMDB) Details(ctx context.Context, kind, tmdbID string) (Details, error) {
@@ -184,9 +203,9 @@ func (t *TMDB) Details(ctx context.Context, kind, tmdbID string) (Details, error
 	if err != nil {
 		return Details{}, err
 	}
-	appendTo := "release_dates,images,credits,recommendations,videos,keywords,translations"
+	appendTo := "release_dates,images,credits,recommendations,similar,videos,keywords,translations"
 	if kind == "show" {
-		appendTo = "content_ratings,images,credits,recommendations,videos,keywords,translations"
+		appendTo = "content_ratings,images,credits,recommendations,similar,videos,keywords,translations"
 	}
 	path := "/" + tvPath(kind) + "/" + strconv.FormatInt(n, 10)
 	// English and textless logos; the reader's own comes from TitleLogo,
@@ -196,22 +215,21 @@ func (t *TMDB) Details(ctx context.Context, kind, tmdbID string) (Details, error
 		return Details{}, err
 	}
 	var raw struct {
-		VoteAverage   float64  `json:"vote_average"`
-		VoteCount     int      `json:"vote_count"`
-		Origin        []string `json:"origin_country"`
-		Language      string   `json:"original_language"`
-		Status        string   `json:"status"`
-		Tagline       string   `json:"tagline"`
-		OriginalTitle string   `json:"original_title"` // movies
-		OriginalName  string   `json:"original_name"`  // shows
-		Budget        int64    `json:"budget"`
-		Revenue       int64    `json:"revenue"`
-		ShowType      string   `json:"type"`             // shows: Scripted, Miniseries, Reality…
-		EpisodeTimes  []int    `json:"episode_run_time"` // shows, minutes
-		Spoken        []struct {
-			English string `json:"english_name"`
-		} `json:"spoken_languages"`
-		Companies []struct {
+		VoteAverage   float64          `json:"vote_average"`
+		VoteCount     int              `json:"vote_count"`
+		Origin        []string         `json:"origin_country"`
+		Language      string           `json:"original_language"`
+		Status        string           `json:"status"`
+		Tagline       string           `json:"tagline"`
+		OriginalTitle string           `json:"original_title"` // movies
+		OriginalName  string           `json:"original_name"`  // shows
+		Budget        int64            `json:"budget"`
+		Revenue       int64            `json:"revenue"`
+		ShowType      string           `json:"type"`             // shows: Scripted, Miniseries, Reality…
+		EpisodeTimes  []int            `json:"episode_run_time"` // shows, minutes
+		Spoken        []DetailLanguage `json:"spoken_languages"`
+		ReleaseDate   string           `json:"release_date"`
+		Companies     []struct {
 			Name string `json:"name"`
 		} `json:"production_companies"`
 		FirstAirDate string `json:"first_air_date"`
@@ -256,6 +274,9 @@ func (t *TMDB) Details(ctx context.Context, kind, tmdbID string) (Details, error
 		Recommendations *struct {
 			Results []tmdbListItem `json:"results"`
 		} `json:"recommendations"`
+		Similar *struct {
+			Results []tmdbListItem `json:"results"`
+		} `json:"similar"`
 		Images *struct {
 			Backdrops []struct {
 				FilePath string  `json:"file_path"`
@@ -282,7 +303,7 @@ func (t *TMDB) Details(ctx context.Context, kind, tmdbID string) (Details, error
 		return Details{}, fmt.Errorf("TMDB: odd answer: %w", err)
 	}
 	d := Details{Score: float64(int(raw.VoteAverage*10+0.5)) / 10, Votes: raw.VoteCount, OriginCountry: raw.Origin, OriginalLanguage: raw.Language,
-		Status: raw.Status, Tagline: strings.TrimSpace(raw.Tagline), Budget: raw.Budget, Revenue: raw.Revenue}
+		Status: raw.Status, Tagline: strings.TrimSpace(raw.Tagline), Budget: raw.Budget, Revenue: raw.Revenue, ReleaseDate: raw.ReleaseDate}
 	if kind == "show" {
 		d.ShowType = strings.TrimSpace(raw.ShowType)
 		if len(raw.EpisodeTimes) > 0 && raw.EpisodeTimes[0] > 0 {
@@ -290,6 +311,9 @@ func (t *TMDB) Details(ctx context.Context, kind, tmdbID string) (Details, error
 		}
 	}
 	for _, l := range raw.Spoken {
+		if l.Code != "" {
+			d.LanguageDetails = append(d.LanguageDetails, l)
+		}
 		if n := strings.TrimSpace(l.English); n != "" && len(d.SpokenLanguages) < 6 {
 			d.SpokenLanguages = append(d.SpokenLanguages, n)
 		}
@@ -309,7 +333,7 @@ func (t *TMDB) Details(ctx context.Context, kind, tmdbID string) (Details, error
 		}
 		mv := m.movieWithCollection(t.images(), true)
 		d.DiscoverItem = DiscoverItem{TMDBID: tmdbID, Kind: kind, Name: mv.Name, Year: mv.Year, Poster: mv.Poster, Backdrop: mv.Backdrop,
-			Overview: mv.Overview, Genres: append([]string{}, mv.Genres...)}
+			Overview: mv.Overview, Genres: append([]string{}, mv.Genres...), Released: raw.ReleaseDate}
 		d.Logo, d.RuntimeMinutes, d.Rating = mv.Logo, mv.Runtime, mv.Rating
 		if o := strings.TrimSpace(raw.OriginalTitle); o != "" && !strings.EqualFold(o, mv.Name) {
 			d.OriginalTitle = o
@@ -329,7 +353,7 @@ func (t *TMDB) Details(ctx context.Context, kind, tmdbID string) (Details, error
 		}
 		sh := m.show(t.images())
 		d.DiscoverItem = DiscoverItem{TMDBID: tmdbID, Kind: kind, Name: sh.Name, Year: sh.Year, Poster: sh.Poster, Backdrop: sh.Backdrop,
-			Overview: sh.Overview, Genres: append([]string{}, sh.Genres...)}
+			Overview: sh.Overview, Genres: append([]string{}, sh.Genres...), Released: raw.FirstAirDate}
 		d.Logo, d.RuntimeMinutes, d.Rating = sh.Logo, sh.Runtime, sh.Rating
 		if o := strings.TrimSpace(raw.OriginalName); o != "" && !strings.EqualFold(o, sh.Name) {
 			d.OriginalTitle = o
@@ -420,6 +444,9 @@ func (t *TMDB) Details(ctx context.Context, kind, tmdbID string) (Details, error
 	d.Similar = []DiscoverItem{}
 	if raw.Recommendations != nil {
 		d.Similar = t.items(kind, raw.Recommendations.Results, names, maxSimilar)
+	}
+	if raw.Similar != nil {
+		d.Related = t.items(kind, raw.Similar.Results, names, maxSimilar)
 	}
 	// Kept even when empty: the title's texts are then known to be English only.
 	t.keepTexts(ctx, kind, tmdbID, withOriginal(titleTexts(raw.Translations.List), raw.Language, cmp.Or(raw.OriginalTitle, raw.OriginalName)))

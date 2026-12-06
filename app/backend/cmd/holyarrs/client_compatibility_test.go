@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/HolyArrs/holyarrs/app/backend/internal/arrapi"
 	"github.com/HolyArrs/holyarrs/app/backend/internal/library"
 	"github.com/HolyArrs/holyarrs/app/backend/internal/metadata"
 )
@@ -46,6 +48,38 @@ func TestRuddarrInstanceContract(t *testing.T) {
 	}
 }
 
+func TestLidarrAuthenticatedRoutes(t *testing.T) {
+	f := newOldAppFix(t, "/holyarrs")
+	const base = "/lidarr/api/v1"
+	call := func(key, method, path, body string, want int) {
+		t.Helper()
+		status, headers, response := f.call(http.DefaultClient, "", method, path, body, "X-Api-Key", key)
+		if status != want {
+			t.Fatalf("%s %s: %d want %d: %s", method, path, status, want, response)
+		}
+		if status == http.StatusOK && headers.Get("X-Application-Version") != arrapi.LidarrVersion {
+			t.Fatalf("Lidarr version header: %q", headers.Get("X-Application-Version"))
+		}
+	}
+	call("not-a-key", "GET", base+"/artist", "", 404)
+	f.turnOn()
+	status, body := f.session("POST", "/api/v1/settings/old-app-api/keys/lidarr", "")
+	if status != http.StatusCreated {
+		t.Fatalf("create Lidarr key: %d %s", status, body)
+	}
+	key := aiField(body, "key")
+	if key == "" {
+		t.Fatal("empty Lidarr key")
+	}
+	call(f.radarrKey, "GET", base+"/artist", "", 401)
+	call(key, "GET", "/radarr/api/v3/movie", "", 401)
+	for _, path := range []string{"/artist", "/album", "/qualityprofile", "/system/task"} {
+		call(key, "GET", base+path, "", 200)
+	}
+	call(key, "PUT", base+"/album/monitor", `{"albumIds":[999999],"monitored":false}`, 404)
+	call(key, "DELETE", base+"/artist/999999", "", 404)
+}
+
 type seerrTestMetadata struct{ *metadata.Static }
 
 func (s seerrTestMetadata) Discover(_ context.Context, _, kind, _, _ string) ([]metadata.DiscoverItem, error) {
@@ -55,13 +89,81 @@ func (s seerrTestMetadata) Discover(_ context.Context, _, kind, _, _ string) ([]
 	return nil, nil
 }
 
+func (s seerrTestMetadata) SearchMulti(_ context.Context, term, language string, page int) (metadata.MultiSearchPage, error) {
+	if term == "Dune" && language == "" && page == 1 {
+		movie := metadata.DiscoverItem{TMDBID: "693134", Kind: "movie", Name: "Dune: Part Two"}
+		return metadata.MultiSearchPage{Page: 1, TotalPages: 1, TotalResults: 1, Results: []metadata.MultiSearchResult{{Title: &movie}}}, nil
+	}
+	if term != "Performer" || language != "fr-FR" || page != 2 {
+		return metadata.MultiSearchPage{}, fmt.Errorf("unexpected multi-search %q %q %d", term, language, page)
+	}
+	p := metadata.Person{ID: "55", Name: "Performer", Profile: metadata.ImageBase + "/w185/dee.jpg"}
+	movie := metadata.DiscoverItem{TMDBID: "693134", Kind: "movie", Name: "Dune: Part Two"}
+	tv := metadata.DiscoverItem{TMDBID: "100", Kind: "show", Name: "Test show"}
+	return metadata.MultiSearchPage{Page: 2, TotalPages: 5, TotalResults: 91, Results: []metadata.MultiSearchResult{
+		{Person: &p, KnownFor: []metadata.DiscoverItem{tv}},
+		{Title: &movie, GenreIDs: []int64{12}},
+		{Title: &tv},
+	}}, nil
+}
+
+func (s seerrTestMetadata) PersonByLanguage(_ context.Context, id, language string) (metadata.Person, error) {
+	if id != "tmdb:55" || language != "fr-FR" {
+		return metadata.Person{}, metadata.ErrNotFound
+	}
+	return metadata.Person{ID: "55", Name: "Performer", Birthday: "1970-01-01", Profile: metadata.ImageBase + "/w185/dee.jpg"}, nil
+}
+
+func (s seerrTestMetadata) PersonCombinedCredits(_ context.Context, id, language string) (metadata.CombinedPersonCredits, error) {
+	if id != "tmdb:55" || language != "fr-FR" {
+		return metadata.CombinedPersonCredits{}, metadata.ErrNotFound
+	}
+	movie := metadata.DiscoverItem{TMDBID: "693134", Kind: "movie", Name: "Dune: Part Two"}
+	return metadata.CombinedPersonCredits{
+		Cast: []metadata.PersonTitleCredit{{Title: movie, Character: "Hero"}},
+		Crew: []metadata.PersonTitleCredit{{Title: movie, Department: "Directing", Job: "Director"}},
+	}, nil
+}
+
+func (s seerrTestMetadata) ExploreGenres(_ context.Context, _, _ string) (map[int64]string, error) {
+	return map[int64]string{18: "Drama"}, nil
+}
+
+func (s seerrTestMetadata) ExploreListPage(_ context.Context, kind, path string, q url.Values) (metadata.ExplorePage, error) {
+	if q.Get("with_genres") == "18" && q.Get("page") == "1" {
+		return metadata.ExplorePage{Page: 1, TotalPages: 1, TotalResults: 1,
+			Items: []metadata.DiscoverItem{{TMDBID: "444", Kind: kind, Name: "Drama", Backdrop: metadata.ImageBase + "/w1280/drama.jpg"}}}, nil
+	}
+	if q.Get("primary_release_date.gte") != "" || q.Get("first_air_date.gte") != "" {
+		return metadata.ExplorePage{Page: 1, TotalPages: 1, TotalResults: 1,
+			Items: []metadata.DiscoverItem{{TMDBID: "445", Kind: kind, Name: "Upcoming"}}}, nil
+	}
+	want := map[string]string{
+		"/movie/693134/similar":         "related",
+		"/movie/693134/recommendations": "recommended",
+	}
+	name := want[path]
+	switch {
+	case path == "/discover/movie" && q.Get("with_companies") == "2":
+		name = "studio"
+	case path == "/discover/tv" && q.Get("with_networks") == "213":
+		name = "network"
+	}
+	if name == "" || q.Get("page") != "2" || q.Get("language") != "fr-FR" {
+		return metadata.ExplorePage{}, fmt.Errorf("unexpected list %s %s %v", kind, path, q)
+	}
+	return metadata.ExplorePage{Page: 2, TotalPages: 5, TotalResults: 89,
+		Items: []metadata.DiscoverItem{{TMDBID: "444", Kind: kind, Name: name}}}, nil
+}
+
 func (s seerrTestMetadata) Details(_ context.Context, kind, id string) (metadata.Details, error) {
 	if kind == "movie" && id == "693134" {
 		return metadata.Details{
 			DiscoverItem: metadata.DiscoverItem{TMDBID: id, Kind: kind, Name: "Dune: Part Two",
 				Poster: metadata.ImageBase + "/w500/dune.jpg", Backdrop: metadata.ImageBase + "/w1280/dune-wide.jpg"},
 			Keywords: []string{"desert"}, KeywordIDs: map[string]int64{"desert": 18035},
-			OriginalLanguage: "en",
+			OriginalLanguage: "en", LanguageDetails: []metadata.DetailLanguage{{Code: "en", Name: "English", English: "English"}, {Code: "fr", Name: "Français", English: "French"}},
+			Videos: []metadata.DetailVideo{{Key: "abcDEF12345", Name: "Trailer", Type: "Trailer"}, {Key: "bad&url", Type: "Trailer"}},
 		}, nil
 	}
 	if kind == "show" && id == "100" {
@@ -130,13 +232,13 @@ func TestStreamyfinSeerrFlow(t *testing.T) {
 	if !strings.Contains(settingsJSON, `"cacheImages":true`) {
 		t.Fatalf("Seerr image cache not advertised: %s", settingsJSON)
 	}
-	for _, size := range []string{"w342", "w1280"} {
+	for _, size := range []string{"w342", "w780", "w1280"} {
 		image := library.ArtworkName(metadata.ImageBase + "/" + size + "/dune.jpg")
 		if err := os.WriteFile(filepath.Join(f.art.Dir, image), []byte("poster"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, size := range []string{"w300_and_h450_face", "w1000_and_h450_multi_faces"} {
+	for _, size := range []string{"w300_and_h450_face", "w1000_and_h450_multi_faces", "w780_filter(duotone,9D174D,F9A8D4)"} {
 		code, headers, body := f.call(http.DefaultClient, "", "GET", "/seer/imageproxy/tmdb/t/p/"+size+"/dune.jpg", "")
 		if code != 200 || headers.Get("Content-Type") != "image/jpeg" || body != "poster" {
 			t.Fatalf("anonymous image %s: %d %q %q", size, code, headers.Get("Content-Type"), body)
@@ -187,13 +289,83 @@ func TestStreamyfinSeerrFlow(t *testing.T) {
 	if err := json.Unmarshal([]byte(movie), &details); err != nil ||
 		details.PosterPath != "/dune.jpg" ||
 		len(details.Keywords) != 1 || details.Keywords[0].ID != 18035 ||
-		len(details.SpokenLanguages) != 1 || details.SpokenLanguages[0].ISO != "en" {
+		len(details.SpokenLanguages) != 2 || details.SpokenLanguages[0].ISO != "en" || details.SpokenLanguages[1].ISO != "fr" ||
+		!strings.Contains(movie, "https://www.youtube.com/watch?v=abcDEF12345") || strings.Contains(movie, "bad&url") {
 		t.Fatalf("Streamyfin movie details: %s (%v)", movie, err)
 	}
 	_, series := check("GET", "/tv/100", "", 200)
 	if !strings.Contains(series, `"keywords":[]`) || !strings.Contains(series, `"spokenLanguages":[]`) {
 		t.Fatalf("Streamyfin needs arrays even with no metadata: %s", series)
 	}
+	for path, label := range map[string]string{
+		"/movie/693134/similar": "related", "/movie/693134/recommendations": "recommended",
+		"/discover/movies/studio/2": "studio", "/discover/tv/network/213": "network",
+	} {
+		_, body := check("GET", path+"?page=2&language=fr-FR", "", 200)
+		if !strings.Contains(body, `"totalResults":89`) || !strings.Contains(body, `"page":2`) ||
+			!strings.Contains(body, `"`+label+`"`) {
+			t.Fatalf("Seerr related results %s: %s", path, body)
+		}
+	}
+	for _, kind := range []string{"movie", "tv"} {
+		_, genres := check("GET", "/discover/genreslider/"+kind, "", 200)
+		if !strings.Contains(genres, `"id":18`) || !strings.Contains(genres, `"backdrops":["/drama.jpg"]`) {
+			t.Fatalf("Seerr genre sliders: %s", genres)
+		}
+	}
+	for _, path := range []string{"/discover/movies/upcoming", "/discover/tv/upcoming"} {
+		_, body := check("GET", path, "", 200)
+		if !strings.Contains(body, `"Upcoming"`) {
+			t.Fatalf("Seerr upcoming %s: %s", path, body)
+		}
+	}
+	_, slides := check("GET", "/settings/discover", "", 200)
+	for _, kind := range []int{6, 7, 10, 11} {
+		if !strings.Contains(slides, fmt.Sprintf(`"type":%d`, kind)) {
+			t.Fatalf("Seerr discover row %d missing: %s", kind, slides)
+		}
+	}
+
+	check("GET", "/movie/693134/similar?page=501", "", 400)
+	check("GET", "/discover/movies/studio/abc", "", 400)
+
+	_, search := check("GET", "/search?query=Performer&language=fr-FR&page=2", "", 200)
+	var searchResult struct {
+		Page, TotalResults int
+		Results            []struct {
+			ID        int64
+			MediaType string
+			KnownFor  []struct{ ID int64 }
+		}
+	}
+	if err := json.Unmarshal([]byte(search), &searchResult); err != nil || searchResult.Page != 2 ||
+		searchResult.TotalResults != 91 || len(searchResult.Results) != 3 || searchResult.Results[0].MediaType != "person" ||
+		len(searchResult.Results[0].KnownFor) != 1 || searchResult.Results[0].KnownFor[0].ID != 100 ||
+		searchResult.Results[1].MediaType != "movie" || searchResult.Results[2].MediaType != "tv" {
+		t.Fatalf("Seerr mixed search: %s (%v)", search, err)
+	}
+	_, person := check("GET", "/person/55?language=fr-FR", "", 200)
+	if !strings.Contains(person, `"birthday":"1970-01-01"`) || !strings.Contains(person, `"profilePath":"/dee.jpg"`) {
+		t.Fatalf("Seerr person: %s", person)
+	}
+	_, credits := check("GET", "/person/55/combined_credits?language=fr-FR", "", 200)
+	var filmography struct {
+		ID   int64
+		Cast []struct {
+			ID        int64
+			Character string
+		}
+		Crew []struct {
+			ID  int64
+			Job string
+		}
+	}
+	if err := json.Unmarshal([]byte(credits), &filmography); err != nil || filmography.ID != 55 || len(filmography.Cast) != 1 ||
+		len(filmography.Crew) != 1 || filmography.Cast[0].ID != filmography.Crew[0].ID || filmography.Cast[0].Character != "Hero" ||
+		filmography.Crew[0].Job != "Director" {
+		t.Fatalf("Seerr filmography: %s (%v)", credits, err)
+	}
+
 	check("GET", fmt.Sprintf("/user/%d/quota", user.ID), "", 200)
 
 	const request = `{"mediaType":"movie","mediaId":693134,"is4k":false}`
@@ -210,6 +382,19 @@ func TestStreamyfinSeerrFlow(t *testing.T) {
 	if !strings.Contains(body, `"tmdbId":693134`) {
 		t.Fatalf("request missing from list: %s", body)
 	}
+	_, counts := check("GET", "/request/count", "", 200)
+	if !strings.Contains(counts, `"pending":1`) || !strings.Contains(counts, `"movie":1`) {
+		t.Fatalf("request count: %s", counts)
+	}
+	_, mine := check("GET", fmt.Sprintf("/user/%d/requests", user.ID), "", 200)
+	if !strings.Contains(mine, `"tmdbId":693134`) {
+		t.Fatalf("user requests: %s", mine)
+	}
+	check("GET", fmt.Sprintf("/user/%d/requests", user.ID+1000), "", 403)
+	if code, out := f.session("GET", api+fmt.Sprintf("/user/%d/requests", user.ID), ""); code != 200 || !strings.Contains(out, `"tmdbId":693134`) {
+		t.Fatalf("staff can view user requests: %d %s", code, out)
+	}
+
 	if code, out := f.session("POST", api+fmt.Sprintf("/request/%d/approve", result.ID), ""); code != 200 || !strings.Contains(out, `"status":2`) {
 		t.Fatalf("staff approval: %d %s", code, out)
 	}

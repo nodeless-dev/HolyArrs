@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Projet HolyArrs officiel
+  - name: Upstream HolyArrs
     url: https://github.com/HolyArrs/HolyArrs
-    about: Documentation et problèmes concernant la version officielle.
-  - name: Signalement de sécurité
+    about: Documentation and issues for the original project.
+  - name: Security report
     url: https://github.com/nodeless-dev/HolyArrs/security/advisories/new
-    about: Signale les vulnérabilités via le canal privé GitHub.
+    about: Report vulnerabilities through GitHub's private security channel.

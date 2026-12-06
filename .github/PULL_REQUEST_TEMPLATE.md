@@ -1,7 +1,7 @@
-## Changement
+## Change
 
-## Vérification
+## Verification
 
-## Compatibilité
+## Compatibility
 
-<!-- Précise les changements éventuels pour une installation HolyArrs existante. -->
+<!-- Note affected clients, API paths, and impact on existing deployments. -->

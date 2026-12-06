@@ -275,3 +275,24 @@ func TestRemoveAlbumWithDiscFoldersRemovesAlbumFolder(t *testing.T) {
 		t.Fatal("the artist folder was touched")
 	}
 }
+
+func TestSetAlbumSmallerPressingKeepsExtraFilesForLidarr(t *testing.T) {
+	svc, lf, id := adoptedLabBand(t)
+	ctx := context.Background()
+	album := partOf(t, svc, id, rgOld)
+	var pressing int64
+	if err := svc.Store.Read().QueryRow("SELECT id FROM pressings WHERE part_id = ? AND mbid != ? ORDER BY id LIMIT 1", album, relOldDx).Scan(&pressing); err != nil {
+		t.Fatal(err)
+	}
+	var extraPath string
+	if err := svc.Store.Read().QueryRow(`SELECT f.relative_path FROM files f JOIN slots s ON s.file_id = f.id
+		JOIN items i ON i.id = s.item_id WHERE i.part_id = ? AND json_extract(i.numbers, '$.disc') = 2`, album).Scan(&extraPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SetAlbumKeepingFiles(ctx, album, nil, pressing, domain.System); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(lf.Path, filepath.FromSlash(extraPath))); err != nil {
+		t.Fatalf("extra file: %v", err)
+	}
+}

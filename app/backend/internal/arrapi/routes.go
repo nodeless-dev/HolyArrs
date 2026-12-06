@@ -155,14 +155,35 @@ func Radarr(d Deps) http.Handler {
 	return h.serve(mux)
 }
 
-// Lidarr serves the Lidarr side, under /lidarr/, for Prowlarr only: its
-// status and the indexer calls, under /api/v1 as Lidarr has them. What
-// Prowlarr writes here becomes a music Source. Nothing else of
-// Lidarr is answered.
+// Lidarr serves music library and indexer routes under /lidarr/api/v1.
 func Lidarr(d Deps) http.Handler {
 	h := &handler{Deps: d, side: "lidarr", version: LidarrVersion}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /system/status", h.status)
+	mux.HandleFunc("GET /system/task", h.systemTasks)
+	mux.HandleFunc("GET /system/task/{id}", h.systemTask)
+	mux.HandleFunc("GET /health", h.systemHealth)
+	mux.HandleFunc("GET /diskspace", h.diskSpace)
+	mux.HandleFunc("GET /artist", h.lidarrArtists)
+	mux.HandleFunc("GET /artist/lookup", h.lidarrArtistLookup)
+	mux.HandleFunc("POST /artist", h.lidarrAddArtist)
+	mux.HandleFunc("GET /artist/{id}", h.lidarrArtists)
+	mux.HandleFunc("DELETE /artist/{id}", h.deleteTitle)
+	mux.HandleFunc("GET /album", h.lidarrAlbums)
+	mux.HandleFunc("POST /album", h.lidarrAddAlbum)
+	mux.HandleFunc("GET /album/{id}", h.lidarrAlbums)
+	mux.HandleFunc("PUT /album/{id}", h.lidarrPutAlbum)
+	mux.HandleFunc("DELETE /album/{id}", h.lidarrDeleteAlbum)
+	mux.HandleFunc("PUT /album/monitor", h.lidarrMonitorAlbums)
+	mux.HandleFunc("GET /track", h.lidarrTracks)
+	mux.HandleFunc("GET /track/{id}", h.lidarrTracks)
+	mux.HandleFunc("GET /trackfile", h.lidarrTrackFiles)
+	mux.HandleFunc("GET /trackfile/{id}", h.lidarrTrackFiles)
+	mux.HandleFunc("GET /rootfolder", h.lidarrRootFolders)
+	mux.HandleFunc("GET /rootfolder/{id}", h.lidarrRootFolders)
+	mux.HandleFunc("GET /qualityprofile", h.lidarrQualityProfiles)
+	mux.HandleFunc("GET /qualityprofile/{id}", h.lidarrQualityProfiles)
+	mux.HandleFunc("GET /mediacover/artist/{id}/{file}", h.cover)
 	mux.HandleFunc("GET /indexer", h.listIndexers)
 	mux.HandleFunc("GET /indexer/schema", h.indexerSchema)
 	mux.HandleFunc("GET /indexer/{id}", h.getIndexer)

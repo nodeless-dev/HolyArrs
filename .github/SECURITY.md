@@ -1,7 +1,7 @@
-# Sécurité
+# Security policy
 
-Signale les problèmes du fork via le [signalement privé GitHub](https://github.com/nodeless-dev/HolyArrs/security/advisories/new). Indique la version du fork, les étapes de reproduction et l’impact. Retire les clés API, mots de passe et jetons des captures et journaux.
+Report vulnerabilities privately through [GitHub security advisories](https://github.com/nodeless-dev/HolyArrs/security/advisories/new). Include the affected fork version, reproduction steps, and impact. Remove credentials and private addresses from attachments.
 
-Pour un problème du projet officiel, suis sa [politique de sécurité](https://github.com/HolyArrs/HolyArrs/security/policy).
+For vulnerabilities in the upstream project, see the [HolyArrs security policy](https://github.com/HolyArrs/HolyArrs/security/policy).
 
-Le ZIP de chaque release est accompagné de sa somme SHA-256. Le ZIP contient aussi les sommes des fichiers de déploiement.
+Deployment downloads include SHA-256 checksums. The ZIP also includes checksums for its contents.

@@ -1,10 +1,10 @@
-name: Demande de compatibilité
-description: Proposer une fonction qui manque dans le fork.
+name: Compatibility request
+description: Request support for a client workflow or API endpoint.
 body:
   - type: textarea
     id: use_case
     attributes:
-      label: Client et action à prendre en charge
-      description: Indique ce que tu essaies de faire et la différence avec HolyArrs ou le serveur d’origine.
+      label: Client and workflow
+      description: Describe the requested action, client version, and behavior on the original API if known.
     validations:
       required: true

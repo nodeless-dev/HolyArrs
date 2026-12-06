@@ -91,7 +91,23 @@ func tvPath(kind string) string {
 
 // genreNames maps TMDB genre ids to names for a kind.
 func (t *TMDB) genreNames(ctx context.Context, kind string) (map[int64]string, error) {
-	b, err := t.get(ctx, "/genre/"+tvPath(kind)+"/list", url.Values{"language": {"en-US"}})
+	return t.ExploreGenres(ctx, kind, "en-US")
+}
+
+type ExploreGenreCatalog interface {
+	ExploreGenres(ctx context.Context, kind, language string) (map[int64]string, error)
+}
+
+func ExploreGenreCatalogFor(ctx context.Context, provider Provider) (ExploreGenreCatalog, bool) {
+	if sw, ok := provider.(*Switch); ok {
+		provider = sw.pick(ctx)
+	}
+	g, ok := provider.(ExploreGenreCatalog)
+	return g, ok
+}
+
+func (t *TMDB) ExploreGenres(ctx context.Context, kind, language string) (map[int64]string, error) {
+	b, err := t.get(ctx, "/genre/"+tvPath(kind)+"/list", url.Values{"language": {language}})
 	if err != nil {
 		return nil, err
 	}

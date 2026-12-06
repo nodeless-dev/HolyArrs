@@ -44,6 +44,9 @@ func posterOf(t mediafiles.Title) string {
 func (h *handler) libraryImages(ctx context.Context, t mediafiles.Title) []image {
 	out := []image{}
 	at := h.base(ctx) + "/MediaCover/" + itoa(t.ID) + "/"
+	if h.side == "lidarr" {
+		at = h.base(ctx) + "/MediaCover/artist/" + itoa(t.ID) + "/"
+	}
 	if posterOf(t) != "" {
 		out = append(out, image{CoverType: "poster", URL: at + "poster.jpg", RemoteURL: t.PosterURL})
 	}
@@ -61,7 +64,11 @@ func (h *handler) cover(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	t, err := h.title(r.Context(), id, h.folderKind())
+	kindOfTitle := h.folderKind()
+	if h.side == "lidarr" {
+		kindOfTitle = "artist"
+	}
+	t, err := h.title(r.Context(), id, kindOfTitle)
 	if err != nil {
 		internalError(w, err)
 		return

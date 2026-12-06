@@ -1,4 +1,4 @@
-name: HolyArrs Compatibility Fork - Docker ZIP
+name: Build and verify
 
 on:
   push:
@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      synology:
+        description: Package Synology images for amd64 and arm64
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -39,12 +44,17 @@ jobs:
       - name: Test client compatibility
         run: |
           go test ./app/backend/internal/{arrapi,accounts,discover,importer} ./app/backend/cmd/holyarrs \
-            -run 'Test(AddPluginFiles|EveryRouteMappedOrClosedForPlugins|EveryGETHasAnExplicitScope|StreamyfinSeerrFlow|RuddarrInstanceContract|ImportReviewFile|PhoneDeleteEpisodeFiles|PhoneManualImport|EveryRouteHasAPermission)$'
+            -run 'Test(AddPluginFiles|EveryRouteMappedOrClosedForPlugins|EveryGETHasAnExplicitScope|StreamyfinSeerrFlow|RuddarrInstanceContract|LidarrAuthenticatedRoutes|LidarrLibraryReadsExistingMusic|LidarrLookupAndAddArtist|ImportReviewFile|PhoneDeleteEpisodeFiles|PhoneManualImport|EveryRouteHasAPermission)$'
+
+      - name: Test release notifications
+        run: |
+          go test ./app/backend/internal/updates -run '^TestForkReleaseFeed' -count=1
+          npm --prefix app/frontend run test -- src/lib/updates/update-notice.test.ts
 
       - name: Test the packaged Dockerfile
         run: |
           cd "$RUNNER_TEMP/holyarrs-release"
-          sha256sum -c *.sha256
+          sha256sum -c *.zip.sha256
           unzip -q '*.zip' -d docker
           cd docker
           sha256sum -c SHA256SUMS
@@ -59,3 +69,30 @@ jobs:
           done
           docker logs "$id"
           exit 1
+
+      - name: Package Synology images
+        if: inputs.synology
+        run: |
+          cd "$RUNNER_TEMP/holyarrs-release"
+          version="$(cat "$GITHUB_WORKSPACE/VERSION")"
+          for arch in amd64 arm64; do
+            tag="holyarrs-compat:$version"
+            filename="holyarrs-compat-$version-synology-$arch.tar"
+            docker buildx build --platform "linux/$arch" --load --tag "$tag" docker
+            test "$(docker image inspect "$tag" --format '{{.Architecture}}')" = "$arch"
+            docker save "$tag" --output "$filename"
+            tar -xOf "$filename" manifest.json | jq -e --arg tag "$tag" 'any(.[]; .RepoTags | index($tag))'
+            sha256sum "$filename" > "$filename.sha256"
+          done
+
+      - name: Upload release files
+        if: inputs.synology
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: docker-release
+          path: |
+            ${{ runner.temp }}/holyarrs-release/*.zip
+            ${{ runner.temp }}/holyarrs-release/*.tar
+            ${{ runner.temp }}/holyarrs-release/*.sha256
+          if-no-files-found: error
+          compression-level: 0

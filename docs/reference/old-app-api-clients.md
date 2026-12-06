@@ -23,6 +23,20 @@ up Sonarr episode files by ID. Deleting a movie file or episode files
 requires **Let these apps delete files** and follows the Library’s file
 protection and holding-folder rules.
 
+## Lidarr
+
+Use `https://your-server/lidarr` with the Lidarr-side key in **Settings > API**.
+Keep any existing URL prefix before `/lidarr`. Lidarr clients append `/api/v1`.
+
+Lidarr clients can search for and add artists by MusicBrainz ID. They can read
+artists, albums, their stored releases, tracks from selected releases and audio
+files, including files that are still unmapped. Music folders and music Pick
+rules are available as root folders and quality profiles. Clients can include
+known albums of an artist already in the Library, change album monitoring and
+select a stored release. Selecting a release keeps existing files in place.
+Removing an artist or album follows the HolyArrs file deletion setting.
+Prowlarr can manage Lidarr indexers through the same address.
+
 ## Streamyfin using the fork's Seerr API
 
 In Streamyfin's Seerr integration, use `https://your-server/seer`
@@ -31,18 +45,17 @@ sign-in in HolyArrs and sign in with the Jellyfin username and password.
 HolyArrs applies its existing Jellyfin join rules, permissions, quotas, and
 approval settings.
 
-This adapter covers discovery, title and season details, and movie and series
-requests. Sign in with Jellyfin credentials or use Quick Connect if Jellyfin
+The adapter covers discovery by genre, studio, network or language, upcoming
+releases, related titles, trailers, season details, and film and series
+requests. The request page and count follow the account’s permissions. Sign in with Jellyfin credentials or use Quick Connect if Jellyfin
 has it enabled. A HolyArrs API key can be used for the same linked account.
 Give it read and write scopes if the app should also submit requests and use
 a session through HolyArrs for accounts that require two-factor sign-in.
 Seerr administration routes remain outside the adapter's scope.
 
-The fork uses the official 1.3.27 configuration and database schema. For Docker,
-build the image with the repository's `deploy/Dockerfile` and use the same
-config volume, media mounts and environment as the original container. Set
-`HOLYARRS_UPDATES=off` if you want to keep running the fork's binary, since
-the built-in updater uses the official releases.
+The fork uses the upstream configuration and database formats. Keep the
+same configuration volume, media mounts and service environment. The update
+check points to the fork's releases, which are installed by redeploying the image.
 
 ## Seerr or Overseerr
 

@@ -114,3 +114,36 @@ func TestUpdateRedirects(t *testing.T) {
 		t.Fatalf("scheme change followed: %+v", i)
 	}
 }
+
+func TestForkReleaseFeedDiscardsOfficialNotice(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	f := newFeed(t)
+	w.e.ReleaseRepository = ForkRepository
+	w.e.ReleaseFeed = f.srv.URL
+	w.e.ListKeys = []PublicKey{}
+	w.e.Version = "2.0.0"
+	if err := w.e.saveSetting(ctx, settingUpdateURL, DefaultReleaseFeed); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.e.saveSetting(ctx, settingUpdateState, `{"feed":"https://api.github.com/repos/HolyArrs/HolyArrs/releases/latest","latest":"v9.0.0","checked_at":"2026-01-01T00:00:00Z"}`); err != nil {
+		t.Fatal(err)
+	}
+	if info := w.e.Update(ctx); info.Newer || info.Latest != "" || info.CheckedAt != nil || info.Feed != f.srv.URL {
+		t.Fatalf("cached official notice: %+v", info)
+	}
+	if w.e.listMode() || w.e.CanInstall() {
+		t.Fatal("official in-app updates unexpectedly enabled")
+	}
+	f.body = `{"tag_name":"v2.1.0","html_url":"https://github.com/nodeless-dev/HolyArrs/releases/tag/v2.1.0"}`
+	if info := w.e.CheckUpdate(ctx); !info.Newer || info.Link != "https://github.com/nodeless-dev/HolyArrs/releases/tag/v2.1.0" {
+		t.Fatalf("fork notice: %+v", info)
+	}
+	if stored := w.e.setting(ctx, settingUpdateURL); stored != DefaultReleaseFeed {
+		t.Fatalf("original settings changed: %q", stored)
+	}
+	f.body = `{"tag_name":"v2.2.0","html_url":"https://github.com/HolyArrs/HolyArrs/releases/tag/v2.2.0"}`
+	if info := w.e.CheckUpdate(ctx); info.Link != "" {
+		t.Fatalf("official link accepted: %+v", info)
+	}
+}

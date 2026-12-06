@@ -3,14 +3,24 @@ package arrapi
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http/httptest"
+	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/HolyArrs/holyarrs/app/backend/internal/core/database"
+	"github.com/HolyArrs/holyarrs/app/backend/internal/core/jobs"
 	domain "github.com/HolyArrs/holyarrs/app/backend/internal/core/model"
 	"github.com/HolyArrs/holyarrs/app/backend/internal/core/secrets"
 	"github.com/HolyArrs/holyarrs/app/backend/internal/core/webserver"
+	"github.com/HolyArrs/holyarrs/app/backend/internal/library"
+	"github.com/HolyArrs/holyarrs/app/backend/internal/mediafiles"
+	"github.com/HolyArrs/holyarrs/app/backend/internal/metadata"
 )
 
 // Prowlarr links music indexers as a Lidarr app. The Lidarr side
@@ -64,8 +74,8 @@ func TestLidarrSide_ProwlarrMakesMusicSource(t *testing.T) {
 		t.Fatalf("list: %d %s", rec.Code, rec.Body)
 	}
 
-	// Only what Prowlarr needs is answered: no library, no v3 path.
-	for _, p := range []string{"/lidarr/api/v1/artist", "/lidarr/api/v1/movie", "/lidarr/api/v1/qualityprofile"} {
+	// Lidarr only serves music resources under its v1 API.
+	for _, p := range []string{"/lidarr/api/v1/movie", "/lidarr/api/v1/series"} {
 		if rec = send("GET", p, nil); rec.Code != 404 {
 			t.Fatalf("%s: %d, want 404", p, rec.Code)
 		}
@@ -84,4 +94,387 @@ func TestLidarrSide_KeyRouteAcceptsSide(t *testing.T) {
 	if sideAllowed("readarr") || sideAllowed("") {
 		t.Fatal("unknown side allowed")
 	}
+}
+
+func TestLidarrLibraryReadsExistingMusic(t *testing.T) {
+	st := settingsStore(t)
+	ctx := context.Background()
+	const artistMBID = "9c936e0c-6e9a-4246-85f5-39fd60ba729d"
+	const albumMBID = "99a52cf5-b64e-4f66-9c5e-e2f92a823ae3"
+	root := t.TempDir()
+	now := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	release := now.AddDate(-1, 0, 0)
+	var artist, album, folder, pressing, alternate, rules, file, loose int64
+	var tracks []int64
+	if err := st.Write(ctx, func(tx *sql.Tx) error {
+		add := func(table string, row any) int64 {
+			t.Helper()
+			id, err := database.Insert(tx, table, row, domain.System)
+			if err != nil {
+				t.Fatalf("seed %s: %v", table, err)
+			}
+			return id
+		}
+		if err := tx.QueryRow("SELECT id FROM pick_rules WHERE name = ?", mediafiles.MusicDefaultName).Scan(&rules); err != nil {
+			return err
+		}
+		folder = add("library_folders", &mediafiles.LibraryFolder{Kind: "music", Path: root, Label: "Music", Health: "ok", DefaultPickRules: &rules})
+		add("library_folders", &mediafiles.LibraryFolder{Kind: "movie", Path: t.TempDir(), Label: "Films", Health: "ok"})
+		artist = add("titles", &mediafiles.Title{
+			Kind: "artist", State: "active", Status: "running", MetadataSource: "musicbrainz", WhyAdded: "by_hand", ReleaseGate: "released", NewPartsPolicy: "future_only", GateDriver: "none",
+			Name: "Example Artist", SortName: "Example Artist", SourceIDs: map[string]string{"musicbrainz": artistMBID},
+		})
+		version := add("versions", &mediafiles.Version{TitleID: artist, Label: "Main", FolderName: "Example Artist", LibraryFolderID: folder, PickRulesID: rules, IsMain: true})
+		album = add("parts", &mediafiles.Part{TitleID: artist, Kind: "album", Name: "Existing Album", SourceIDs: map[string]string{"musicbrainz": albumMBID},
+			ReleaseType: ptr("album"), ReleaseDate: &release, Included: true, KeepUpToDate: true})
+		pressing = add("pressings", &domain.AlbumPressing{PartID: album, MBID: "f22ff950-bb63-487c-bf4f-021c4c6cf92d", Name: "Existing Album",
+			Status: "official", Country: "XW", Chosen: true, ChosenBy: "auto", Formats: []string{"CD"}, TrackCount: 2,
+			Tracks: []domain.PressingTrack{{LengthMS: 42000}, {LengthMS: 57000}}})
+		alternate = add("pressings", &domain.AlbumPressing{PartID: album, MBID: "398a67fa-7960-415a-a26c-695809a46f66", Name: "Existing Album (digital)",
+			Status: "official", Country: "XW", ChosenBy: "auto", Formats: []string{"Digital Media"}, TrackCount: 1,
+			Tracks: []domain.PressingTrack{{Disc: 1, Number: 1, Name: "Track A", LengthMS: 42000}}})
+		file = add("files", &mediafiles.File{VersionID: version, Role: "main", Origin: "adopted", State: "present", PlacedBy: "none", RelativePath: "Example Artist/tracks.flac", Size: 128, AddedAt: now, MediaInfo: map[string]any{"audio_codec": "flac"}})
+		loose = add("files", &mediafiles.File{VersionID: version, Role: "main", Origin: "found", State: "present", PlacedBy: "none", RelativePath: "Example Artist/unmapped.flac", Size: 64, AddedAt: now})
+		for i, name := range []string{"Track A", "Track B"} {
+			item := add("items", &mediafiles.Item{TitleID: artist, PartID: &album, Kind: "track", Name: &name, KeepUpToDate: true, Numbers: mediafiles.Numbers{Disc: ptr(1), Track: ptr(i + 1)}, LengthMS: ptr(42000)})
+			tracks = append(tracks, item)
+			add("slots", &mediafiles.Slot{ItemID: item, VersionID: version, State: mediafiles.SlotInLibrary, FileID: &file})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv := Lidarr(Deps{Store: st, Library: &library.Service{Store: st, Queue: jobs.New(st, jobs.Options{}), Now: func() time.Time { return now }}, Now: func() time.Time { return now }})
+	get := func(path string, code int, out any) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest("GET", "/lidarr/api/v1"+path, nil))
+		if rec.Code != code {
+			t.Fatalf("%s: %d want %d, %s", path, rec.Code, code, rec.Body)
+		}
+		if out != nil {
+			if err := json.Unmarshal(rec.Body.Bytes(), out); err != nil {
+				t.Fatalf("%s: %v", path, err)
+			}
+		}
+	}
+
+	var artists []struct {
+		ID              int64
+		ArtistName      string
+		ForeignArtistID string
+		MonitorNewItems string
+		RootFolderPath  string
+		Path            string
+		Statistics      musicStatistics
+	}
+	get("/artist?mbId="+strings.ToUpper(artistMBID), 200, &artists)
+	if len(artists) != 1 || artists[0].ID != artist || artists[0].ForeignArtistID != artistMBID || artists[0].MonitorNewItems != "new" ||
+		artists[0].RootFolderPath != root || artists[0].Path != filepath.Join(root, "Example Artist") ||
+		artists[0].Statistics.AlbumCount == nil || *artists[0].Statistics.AlbumCount != 1 || artists[0].Statistics.SizeOnDisk != 128 {
+		t.Fatalf("artists: %+v", artists)
+	}
+	get("/artist?mbId=bad", 400, nil)
+	get("/artist/999999", 404, nil)
+
+	type albumResponse struct {
+		ID             int64
+		Title          string
+		ArtistID       int64
+		ForeignAlbumID string
+		Duration       int
+		Releases       []struct {
+			ID        int64
+			Monitored bool
+		}
+		Statistics musicStatistics
+	}
+	for _, query := range []string{"?artistId=" + itoa(artist), "?foreignAlbumId=" + albumMBID, "?albumIds=" + itoa(album) + "&albumIds=999999"} {
+		var albums []albumResponse
+		get("/album"+query, 200, &albums)
+		if len(albums) != 1 || albums[0].ID != album || albums[0].ArtistID != artist || albums[0].ForeignAlbumID != albumMBID ||
+			len(albums[0].Releases) != 2 || albums[0].Releases[0].ID != pressing || !albums[0].Releases[0].Monitored ||
+			albums[0].Statistics.TrackFileCount != 2 || albums[0].Statistics.SizeOnDisk != 128 || albums[0].Statistics.Percent != 100 ||
+			albums[0].Duration != 99000 {
+			t.Fatalf("albums %s: %+v", query, albums)
+		}
+	}
+	var detail struct {
+		albumResponse
+		Artist struct{ ID int64 }
+	}
+	get("/album/"+itoa(album), 200, &detail)
+	if detail.ID != album || detail.Artist.ID != artist {
+		t.Fatalf("album detail: %+v", detail)
+	}
+
+	type trackResponse struct {
+		ID, ArtistID, AlbumID, TrackFileID int64
+		Title, TrackNumber                 string
+		AbsoluteTrackNumber, Duration      int
+		HasFile                            bool
+	}
+	type fileResponse struct {
+		ID, ArtistID, AlbumID, Size int64
+		Path                        string
+		Quality                     struct{ Quality lidarrQuality }
+	}
+	for _, query := range []string{"artistId=" + itoa(artist), "albumId=" + itoa(album), "albumReleaseId=" + itoa(pressing)} {
+		var got []trackResponse
+		get("/track?"+query, 200, &got)
+		if len(got) != 2 || got[0].ID != tracks[0] || got[0].TrackFileID != file || !got[0].HasFile || got[1].AbsoluteTrackNumber != 2 {
+			t.Fatalf("tracks %s: %+v", query, got)
+		}
+	}
+	var track struct {
+		trackResponse
+		Artist    struct{ ID int64 }
+		TrackFile fileResponse
+	}
+	get("/track/"+itoa(tracks[1]), 200, &track)
+	if track.ID != tracks[1] || track.TrackNumber != "2" || track.AbsoluteTrackNumber != 2 || track.Duration != 42000 || track.Artist.ID != artist ||
+		track.TrackFile.ID != file || track.TrackFile.Path != filepath.Join(root, "Example Artist", "tracks.flac") || track.TrackFile.Quality.Quality.ID != 6 {
+		t.Fatalf("track: %+v", track)
+	}
+	for _, query := range []string{"albumId=" + itoa(album), "trackFileIds=" + itoa(file)} {
+		var files []fileResponse
+		get("/trackfile?"+query, 200, &files)
+		if len(files) != 1 || files[0].ID != file || files[0].ArtistID != artist || files[0].AlbumID != album || files[0].Size != 128 {
+			t.Fatalf("track files %s: %+v", query, files)
+		}
+	}
+	var unmapped []fileResponse
+	get("/trackfile?unmapped=true", 200, &unmapped)
+	if len(unmapped) != 1 || unmapped[0].ID != loose || unmapped[0].AlbumID != 0 {
+		t.Fatalf("unmapped: %+v", unmapped)
+	}
+	get("/trackfile/"+itoa(file), 200, nil)
+	get("/track/999999", 404, nil)
+	get("/track", 400, nil)
+	get("/track?trackIds=bad", 400, nil)
+	get("/trackfile", 400, nil)
+	get("/trackfile/999999", 404, nil)
+
+	type taskResponse struct {
+		ID       int64
+		TaskName string
+	}
+	var tasks []taskResponse
+	get("/system/task", 200, &tasks)
+	if len(tasks) != 0 {
+		var task taskResponse
+		get("/system/task/"+itoa(tasks[0].ID), 200, &task)
+		if task.ID != tasks[0].ID || task.TaskName != tasks[0].TaskName {
+			t.Fatalf("Lidarr task: %+v", task)
+		}
+	}
+	get("/system/task/999999", 404, nil)
+	get("/health", 200, nil)
+	var disks []struct {
+		Path       string
+		TotalSpace int64
+	}
+	get("/diskspace", 200, &disks)
+	switch runtime.GOOS {
+	case "linux", "windows":
+		if len(disks) != 1 || disks[0].Path != root || disks[0].TotalSpace <= 0 {
+			t.Fatalf("music disks: %+v", disks)
+		}
+	default:
+		if len(disks) != 0 {
+			t.Fatalf("music disks on %s: %+v", runtime.GOOS, disks)
+		}
+	}
+
+	var folders []struct {
+		ID                      int64
+		Path                    string
+		DefaultQualityProfileID int64
+	}
+	get("/rootfolder", 200, &folders)
+	if len(folders) != 1 || folders[0].Path != root || folders[0].ID != folder || folders[0].DefaultQualityProfileID != rules {
+		t.Fatalf("music folders: %+v", folders)
+	}
+	get("/rootfolder/"+itoa(folder), 200, nil)
+	get("/rootfolder/999999", 404, nil)
+
+	var profiles []struct {
+		ID   int64
+		Name string
+	}
+	get("/qualityprofile", 200, &profiles)
+	if len(profiles) != 3 {
+		t.Fatalf("music profiles: %+v", profiles)
+	}
+	found := false
+	for _, p := range profiles {
+		found = found || (p.ID == rules && p.Name == mediafiles.MusicDefaultName)
+	}
+	if !found {
+		t.Fatalf("root folder profile missing: %+v", profiles)
+	}
+	var profile struct {
+		Cutoff int
+		Items  []lidarrQualityItem
+	}
+	get("/qualityprofile/"+itoa(rules), 200, &profile)
+	found = false
+	for _, group := range profile.Items {
+		if group.ID == profile.Cutoff && group.Allowed {
+			for _, q := range group.Items {
+				found = found || (q.Quality != nil && q.Quality.ID == 6 && q.Allowed)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("lossless cutoff: %+v", profile)
+	}
+	get("/qualityprofile/999999", 404, nil)
+	put := func(path string, body any, code int) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest("PUT", "/lidarr/api/v1"+path, bytes.NewReader(raw)))
+		if rec.Code != code {
+			t.Fatalf("PUT %s: %d want %d, %s", path, rec.Code, code, rec.Body)
+		}
+		return rec
+	}
+	checkMonitored := func(want bool) {
+		t.Helper()
+		var albumKept bool
+		var trackCount int
+		if err := st.Read().QueryRow("SELECT keep_up_to_date FROM parts WHERE id = ?", album).Scan(&albumKept); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Read().QueryRow("SELECT count(*) FROM items WHERE part_id = ? AND keep_up_to_date = ?", album, want).Scan(&trackCount); err != nil {
+			t.Fatal(err)
+		}
+		if albumKept != want || trackCount != len(tracks) {
+			t.Fatalf("album monitoring=%v, %d tracks with monitoring=%v", albumKept, trackCount, want)
+		}
+	}
+	// A batch with a missing id must leave the preceding album untouched.
+	put("/album/monitor", map[string]any{"albumIds": []int64{album, 999999}, "monitored": false}, 404)
+	checkMonitored(true)
+	put("/album/monitor", map[string]any{"albumIds": []int64{album}, "monitored": false}, 202)
+	checkMonitored(false)
+
+	path := "/album/" + itoa(album)
+	put(path, map[string]any{"monitored": true, "releases": []map[string]any{{"id": 999999, "monitored": true}}}, 404)
+	checkMonitored(false)
+	rec := put(path, map[string]any{"monitored": true, "releases": []map[string]any{{"id": alternate, "monitored": true}}}, 202)
+	var changed albumResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &changed); err != nil || len(changed.Releases) != 2 ||
+		changed.Releases[0].Monitored || !changed.Releases[1].Monitored || changed.Releases[1].ID != alternate ||
+		rec.Header().Get("Location") != "/lidarr/api/v1"+path {
+		t.Fatalf("updated album: %s (%v)", rec.Body, err)
+	}
+	checkMonitored(true)
+	get("/track?albumReleaseId="+itoa(pressing), 501, nil)
+	var selected []trackResponse
+	get("/track?albumReleaseId="+itoa(alternate), 200, &selected)
+	if len(selected) != 1 || selected[0].ID != tracks[0] {
+		t.Fatalf("selected tracks: %+v", selected)
+	}
+	get("/trackfile/"+itoa(file), 200, nil)
+
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest("DELETE", "/lidarr/api/v1"+path+"?deleteFiles=true", nil))
+	if rec.Code != 200 {
+		t.Fatalf("delete album: %d %s", rec.Code, rec.Body)
+	}
+	get(path, 404, nil)
+	get("/track/"+itoa(tracks[0]), 404, nil)
+	get("/trackfile/"+itoa(file), 200, nil)
+	raw, err := json.Marshal(map[string]any{"artistId": artist, "foreignAlbumId": albumMBID, "monitored": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest("POST", "/lidarr/api/v1/album", bytes.NewReader(raw)))
+	if rec.Code != 201 || rec.Header().Get("Location") != "/lidarr/api/v1"+path {
+		t.Fatalf("include album: %d %s", rec.Code, rec.Body)
+	}
+	checkMonitored(false)
+	get(path, 200, nil)
+
+}
+
+type lidarrArtistSource struct {
+	artist metadata.Artist
+}
+
+func (s lidarrArtistSource) SearchArtists(context.Context, string) ([]metadata.Artist, error) {
+	return []metadata.Artist{s.artist}, nil
+}
+
+func (s lidarrArtistSource) Artist(_ context.Context, mbid string) (metadata.Artist, error) {
+	if mbid != s.artist.MBID {
+		return metadata.Artist{}, metadata.ErrArtistNotFound
+	}
+	return s.artist, nil
+}
+
+func (s lidarrArtistSource) Pressings(context.Context, string) ([]metadata.Pressing, error) {
+	return nil, nil
+}
+
+func TestLidarrLookupAndAddArtist(t *testing.T) {
+	st := settingsStore(t)
+	ctx := context.Background()
+	root := t.TempDir()
+	if err := st.Write(ctx, func(tx *sql.Tx) error {
+		_, err := database.Insert(tx, "library_folders", &mediafiles.LibraryFolder{Kind: "music", Path: root, Health: "ok"}, domain.System)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const mbid = "f82bcf78-5b69-4622-a5ef-73800768d9ac"
+	src := lidarrArtistSource{metadata.Artist{MBID: mbid, Name: "Compatibility Band", Type: "group"}}
+	q := jobs.New(st, jobs.Options{})
+	svc := &library.Service{Store: st, Queue: q, Artists: src}
+	srv := Lidarr(Deps{Store: st, Library: svc, Queue: q})
+	send := func(method, path, body string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, httptest.NewRequest(method, "/lidarr/api/v1"+path, strings.NewReader(body)))
+		if w.Code != status {
+			t.Fatalf("%s %s: %d want %d, %s", method, path, w.Code, status, w.Body)
+		}
+		return w
+	}
+	var matches []struct {
+		ForeignArtistID string
+		Folder          string
+	}
+	w := send("GET", "/artist/lookup?term=mbid:"+mbid, "", 200)
+	if err := json.Unmarshal(w.Body.Bytes(), &matches); err != nil || len(matches) != 1 || matches[0].ForeignArtistID != mbid || matches[0].Folder != src.artist.Name {
+		t.Fatalf("lookup: %s (%v)", w.Body, err)
+	}
+	body, err := json.Marshal(map[string]any{"foreignArtistId": mbid, "rootFolderPath": root, "monitored": false, "monitorNewItems": "new",
+		"addOptions": map[string]any{"monitor": "none"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = send("POST", "/artist", string(body), 201)
+	var added struct {
+		ID              int64
+		ForeignArtistID string
+		Monitored       bool
+		MonitorNewItems string
+		RootFolderPath  string
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &added); err != nil || added.ID <= 0 || added.ForeignArtistID != mbid || added.Monitored ||
+		added.MonitorNewItems != "new" || added.RootFolderPath != root || w.Header().Get("Location") != "/lidarr/api/v1/artist/"+itoa(added.ID) {
+		t.Fatalf("add artist: %s (%v)", w.Body, err)
+	}
+	send("GET", "/artist/"+itoa(added.ID), "", 200)
+	send("POST", "/artist", string(body), 400)
+	send("DELETE", "/artist/"+itoa(added.ID)+"?addImportListExclusion=true", "", 200)
+	send("GET", "/artist/"+itoa(added.ID), "", 404)
+	send("POST", "/artist", string(body), 400)
 }

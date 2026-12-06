@@ -316,6 +316,16 @@ func (s *Service) handleRefreshArtists(ctx context.Context, r *jobs.Run) error {
 // chooses its Pressing by MusicBrainz id or row id (a person's choice,
 // kept across refreshes); the tracks follow the new Pressing at once.
 func (s *Service) SetAlbum(ctx context.Context, partID int64, keep *bool, pressingID int64, by domain.Actor) (mediafiles.Part, error) {
+	return s.setAlbum(ctx, partID, keep, pressingID, true, by)
+}
+
+// SetAlbumKeepingFiles changes album settings from a client that expects
+// existing audio files to stay in place when it selects another release.
+func (s *Service) SetAlbumKeepingFiles(ctx context.Context, partID int64, keep *bool, pressingID int64, by domain.Actor) (mediafiles.Part, error) {
+	return s.setAlbum(ctx, partID, keep, pressingID, false, by)
+}
+
+func (s *Service) setAlbum(ctx context.Context, partID int64, keep *bool, pressingID int64, removeExtraFiles bool, by domain.Actor) (mediafiles.Part, error) {
 	var p mediafiles.Part
 	var t mediafiles.Title
 	var changed []string
@@ -324,30 +334,24 @@ func (s *Service) SetAlbum(ctx context.Context, partID int64, keep *bool, pressi
 		if err := database.Get(ctx, tx, "parts", partID, &p); err != nil {
 			return err
 		}
-		if p.Kind != "album" {
+		if p.Kind != "album" || (!removeExtraFiles && p.UserRemoved) {
 			return ErrNotAlbum
 		}
 		if err := database.Get(ctx, tx, "titles", p.TitleID, &t); err != nil {
 			return err
 		}
-		now := s.now()
+		if t.Kind != "artist" || t.State == "removed" {
+			return database.ErrNotFound
+		}
 		if keep != nil && *keep != p.KeepUpToDate {
-			if *keep && !p.Included {
-				return ErrAlbumNotIncluded
-			}
-			p.KeepUpToDate = *keep
-			if err := database.Update(tx, "parts", &p, by); err != nil {
-				return err
-			}
-			if _, err := tx.Exec("UPDATE items SET keep_up_to_date = ?, updated_at = ?, updated_by = ? WHERE part_id = ? AND kind = 'track'",
-				*keep, database.FormatTime(now), ActorText(by), p.ID); err != nil {
+			if err := setAlbumMonitoringTx(tx, &p, *keep, s.now(), by); err != nil {
 				return err
 			}
 			changed = append(changed, "Keep up to date "+map[bool]string{true: "on", false: "off"}[*keep])
 		}
 		if pressingID != 0 {
 			var pr domain.AlbumPressing
-			if err := database.Get(ctx, tx, "pressings", pressingID, &pr); errors.Is(err, database.ErrNotFound) || (err == nil && pr.PartID != p.ID) {
+			if err := database.Get(ctx, tx, "pressings", pressingID, &pr); errors.Is(err, database.ErrNotFound) || (err == nil && (pr.PartID != p.ID || (!removeExtraFiles && pr.DroppedAt != nil))) {
 				return ErrNoSuchPressing
 			} else if err != nil {
 				return err
@@ -374,7 +378,7 @@ func (s *Service) SetAlbum(ctx context.Context, partID int64, keep *bool, pressi
 	if err != nil {
 		return p, err
 	}
-	if pressingID != 0 && len(chosenTracks) > 0 {
+	if removeExtraFiles && pressingID != 0 && len(chosenTracks) > 0 {
 		dropped, err := database.Select[mediafiles.Item](ctx, s.Store.Read(), "items", "part_id = ? AND kind = 'track' AND dropped_at IS NOT NULL", p.ID)
 		if err != nil {
 			return p, err
@@ -408,6 +412,68 @@ func (s *Service) SetAlbum(ctx context.Context, partID int64, keep *bool, pressi
 		s.rematchArtist(ctx, t.ID, by)
 	}
 	return p, nil
+}
+
+// SetAlbumsMonitored updates the album and track switches together. Missing
+// or excluded albums with a requested on switch leave the entire batch intact.
+func (s *Service) SetAlbumsMonitored(ctx context.Context, ids []int64, keep bool, by domain.Actor) error {
+	type albumChange struct {
+		album      mediafiles.Part
+		artistName string
+	}
+	var changed []albumChange
+	err := s.Store.Write(ctx, func(tx *sql.Tx) error {
+		now := s.now()
+		for _, id := range ids {
+			var p mediafiles.Part
+			if err := database.Get(ctx, tx, "parts", id, &p); err != nil {
+				return err
+			}
+			if p.Kind != "album" || p.UserRemoved {
+				return ErrNotAlbum
+			}
+			var t mediafiles.Title
+			if err := database.Get(ctx, tx, "titles", p.TitleID, &t); err != nil {
+				return err
+			}
+			if t.Kind != "artist" || t.State == "removed" {
+				return database.ErrNotFound
+			}
+			if p.KeepUpToDate == keep {
+				continue
+			}
+			if err := setAlbumMonitoringTx(tx, &p, keep, now, by); err != nil {
+				return err
+			}
+			changed = append(changed, albumChange{p, t.Name})
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, change := range changed {
+		p := change.album
+		s.Emit(ctx, &domain.Event{
+			Actor: by, Kind: domain.EventAlbumChanged, TitleID: &p.TitleID, GroupKey: GroupKey(p.TitleID),
+			Summary: fmt.Sprintf("%s: %s: Keep up to date %s", change.artistName, p.Name, map[bool]string{true: "on", false: "off"}[keep]),
+			Data:    map[string]any{"part_id": p.ID, "keep_up_to_date": keep},
+		})
+	}
+	return nil
+}
+
+func setAlbumMonitoringTx(tx *sql.Tx, p *mediafiles.Part, keep bool, now time.Time, by domain.Actor) error {
+	if keep && !p.Included {
+		return ErrAlbumNotIncluded
+	}
+	p.KeepUpToDate = keep
+	if err := database.Update(tx, "parts", p, by); err != nil {
+		return err
+	}
+	_, err := tx.Exec("UPDATE items SET keep_up_to_date = ?, updated_at = ?, updated_by = ? WHERE part_id = ? AND kind = 'track'",
+		keep, database.FormatTime(now), ActorText(by), p.ID)
+	return err
 }
 
 // choosePressingTx makes pr the album's chosen Pressing (chosenBy: person
@@ -725,6 +791,12 @@ func (s *Service) IncludeAlbums(ctx context.Context, titleID int64, partIDs []in
 // still wants is searched once the refresh has made the new albums'
 // tracks (and the folder scan is done).
 func (s *Service) IncludeAlbumsThen(ctx context.Context, titleID int64, partIDs []int64, search bool, by domain.Actor) error {
+	return s.IncludeAlbumsWithMonitoring(ctx, titleID, partIDs, true, search, by)
+}
+
+// IncludeAlbumsWithMonitoring includes known albums and sets their initial
+// monitoring before the metadata refresh can see them.
+func (s *Service) IncludeAlbumsWithMonitoring(ctx context.Context, titleID int64, partIDs []int64, monitor, search bool, by domain.Actor) error {
 	if len(partIDs) == 0 {
 		return nil
 	}
@@ -733,7 +805,7 @@ func (s *Service) IncludeAlbumsThen(ctx context.Context, titleID int64, partIDs 
 		if err := database.Get(ctx, tx, "titles", titleID, &t); err != nil {
 			return err
 		}
-		if t.Kind != "artist" {
+		if t.Kind != "artist" || t.State == "removed" {
 			return ErrNotArtist
 		}
 		for _, id := range partIDs {
@@ -744,15 +816,14 @@ func (s *Service) IncludeAlbumsThen(ctx context.Context, titleID int64, partIDs 
 			if p.TitleID != t.ID || p.Kind != "album" {
 				return ErrNotAlbum
 			}
-			if !p.Included || !p.KeepUpToDate || !p.UserIncluded {
-				// Kept up to date in the same write, so a refresh queued
-				// below can't drop the asked album before it is kept.
-				p.Included, p.KeepUpToDate, p.UserRemoved, p.UserIncluded = true, true, false, true
+			if !p.Included || p.KeepUpToDate != monitor || !p.UserIncluded || p.UserRemoved {
+				// Store monitoring with inclusion before the refresh runs.
+				p.Included, p.KeepUpToDate, p.UserRemoved, p.UserIncluded = true, monitor, false, true
 				if err := database.Update(tx, "parts", &p, by); err != nil {
 					return err
 				}
-				if _, err := tx.Exec("UPDATE items SET keep_up_to_date = 1, updated_at = ?, updated_by = ? WHERE part_id = ? AND kind = 'track'",
-					database.FormatTime(s.now()), ActorText(by), p.ID); err != nil {
+				if _, err := tx.Exec("UPDATE items SET keep_up_to_date = ?, updated_at = ?, updated_by = ? WHERE part_id = ? AND kind = 'track'",
+					monitor, database.FormatTime(s.now()), ActorText(by), p.ID); err != nil {
 					return err
 				}
 			}
@@ -762,10 +833,14 @@ func (s *Service) IncludeAlbumsThen(ctx context.Context, titleID int64, partIDs 
 	if err != nil {
 		return err
 	}
-	s.Emit(ctx, &domain.Event{Actor: by, Kind: domain.EventArtistChanged, TitleID: &t.ID, Summary: t.Name + ": asked albums included and kept up to date; album kinds unchanged",
-		Data: map[string]any{"part_ids": partIDs}, GroupKey: GroupKey(t.ID)})
+	summary := t.Name + ": asked albums included; album kinds unchanged"
+	if monitor {
+		summary = t.Name + ": asked albums included and kept up to date; album kinds unchanged"
+	}
+	s.Emit(ctx, &domain.Event{Actor: by, Kind: domain.EventArtistChanged, TitleID: &t.ID, Summary: summary,
+		Data: map[string]any{"part_ids": partIDs, "keep_up_to_date": monitor}, GroupKey: GroupKey(t.ID)})
 	params := map[string]any{"new": true}
-	if search {
+	if monitor && search {
 		params["then"] = []any{KindScanTitle, stepSearchWanted}
 	}
 	_, _, err = s.Queue.Enqueue(ctx, KindRefreshTitle, &domain.Subject{Type: "title", ID: t.ID}, params,

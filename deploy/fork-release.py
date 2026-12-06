@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tarfile
@@ -52,8 +53,8 @@ def main():
     parser.add_argument("--built-frontend", action="store_true", help="reuse the existing app/frontend/dist")
     args = parser.parse_args()
     version = (ROOT / "VERSION").read_text().strip()
-    if not version or "/" in version:
-        parser.error("VERSION must contain one version")
+    if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version):
+        parser.error("VERSION must be MAJOR.MINOR.PATCH")
     output = args.output.resolve()
     filename = f"holyarrs-compat-{version}-docker.zip"
     checksum_name = filename + ".sha256"

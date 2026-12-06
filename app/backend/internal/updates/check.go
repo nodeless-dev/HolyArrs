@@ -29,6 +29,9 @@ const projectRepo = "HolyArrs/HolyArrs"
 // ReleasePages is the only prefix a "what is new" link may have.
 const ReleasePages = "https://github.com/" + projectRepo + "/releases/"
 
+const ForkRepository = "nodeless-dev/HolyArrs"
+const ForkReleaseFeed = "https://api.github.com/repos/" + ForkRepository + "/releases/latest"
+
 // maxRedirects caps the hops the update check follows.
 const maxRedirects = 3
 
@@ -57,6 +60,8 @@ type Checker struct {
 	// ReleaseFeed is the release feed used when the setting is empty
 	// (main sets DefaultReleaseFeed; empty: no check without a setting).
 	ReleaseFeed string
+	// ReleaseRepository restricts release links to this project.
+	ReleaseRepository string
 	// ListKeys are the trusted update list keys (tests); nil means Pinned().
 	// With no key the GitHub releases check is used.
 	ListKeys []PublicKey
@@ -143,7 +148,9 @@ func CheckOn(v string) bool {
 // feed is the release feed to ask: the setting, else the engine's default.
 func (e *Checker) feed(ctx context.Context) string {
 	if v := strings.TrimSpace(e.setting(ctx, settingUpdateURL)); v != "" {
-		return v
+		if e.ReleaseRepository != ForkRepository || !strings.EqualFold(strings.TrimRight(v, "/"), DefaultReleaseFeed) {
+			return v
+		}
 	}
 	return e.ReleaseFeed
 }
@@ -162,12 +169,18 @@ func (e *Checker) updateLocked(ctx context.Context) UpdateInfo {
 			_ = json.Unmarshal([]byte(raw), e.upd)
 		}
 	}
+	feed := e.feed(ctx)
+	if e.ReleaseRepository == ForkRepository && e.upd.Feed != feed {
+		// An update check from another channel (including old official
+		// builds) must not suppress a fresh check or show a stale notice.
+		e.upd = &UpdateInfo{Feed: feed}
+	}
 	if !e.updateOn(ctx) {
 		// Off: no notice, so the last answer is not shown either.
-		return UpdateInfo{Feed: e.feed(ctx), Version: e.Version}
+		return UpdateInfo{Feed: feed, Version: e.Version}
 	}
 	out := *e.upd
-	out.On, out.Feed, out.Version = true, e.feed(ctx), e.Version
+	out.On, out.Feed, out.Version = true, feed, e.Version
 	out.Newer = out.Latest != "" && Newer(out.Latest, e.Version) &&
 		(!IsPreRelease(out.Latest) || e.setting(ctx, settingUpdatePre) == "true")
 	return out
@@ -191,7 +204,7 @@ func (e *Checker) checkLocked(ctx context.Context, force bool) UpdateInfo {
 		return cur
 	}
 	now := e.now()
-	next := UpdateInfo{CheckedAt: &now}
+	next := UpdateInfo{CheckedAt: &now, Feed: cur.Feed}
 	var latest, link string
 	var none bool
 	var err error
@@ -355,7 +368,7 @@ func (e *Checker) readLatest(ctx context.Context, link string) (latest, page str
 		if latest == "" {
 			latest = one.Version
 		}
-		page = releasePage(one.HTML)
+		page = e.releasePage(one.HTML)
 	} else {
 		latest = text
 	}
@@ -370,13 +383,17 @@ func (e *Checker) readLatest(ctx context.Context, link string) (latest, page str
 // releasePage keeps a "what is new" link only when it is a plain page under
 // ReleasePages: https, github.com without a port or user, the project's
 // releases path with no dot segments, query or fragment.
-func releasePage(link string) string {
+func (e *Checker) releasePage(link string) string {
 	u, err := url.Parse(link)
 	if err != nil || u.Scheme != "https" || u.Host != "github.com" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
 		u.Opaque != "" || strings.Contains(u.Path, "..") || strings.Contains(u.Path, "//") {
 		return ""
 	}
-	if s := u.String(); strings.HasPrefix(s, ReleasePages) && s == link {
+	prefix := ReleasePages
+	if e.ReleaseRepository != "" {
+		prefix = "https://github.com/" + e.ReleaseRepository + "/releases/"
+	}
+	if s := u.String(); strings.HasPrefix(s, prefix) && s == link {
 		return s
 	}
 	return ""

@@ -1,22 +1,24 @@
-name: Problème sur le fork
-description: Signaler une erreur de déploiement Docker ou de compatibilité client.
+name: Bug report
+description: Report a deployment or API compatibility problem in the fork.
 body:
   - type: input
     id: version
     attributes:
-      label: Version du fork
-      placeholder: 1.3.27-compat.1
+      label: Fork version
+      placeholder: v2.0.0
     validations:
       required: true
   - type: input
     id: client
     attributes:
-      label: Client et version
-      description: Par exemple Ruddarr, Streamyfin ou Docker Compose.
+      label: Client, version, and platform
+      placeholder: Streamyfin on iOS, or Synology Container Manager
+    validations:
+      required: true
   - type: textarea
     id: reproduce
     attributes:
-      label: Étapes, résultat observé et résultat attendu
-      description: Retire les clés, mots de passe et jetons des journaux.
+      label: Reproduction steps and expected behavior
+      description: Include relevant logs or screenshots with credentials and private addresses removed.
     validations:
       required: true

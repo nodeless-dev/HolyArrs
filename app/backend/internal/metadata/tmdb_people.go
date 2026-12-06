@@ -12,17 +12,21 @@ import (
 )
 
 type tmdbPerson struct {
-	ID         int64       `json:"id"`
-	Name       string      `json:"name"`
-	Department string      `json:"known_for_department"`
-	Biography  string      `json:"biography"`
-	Birthday   string      `json:"birthday"`
-	Deathday   *string     `json:"deathday"`
-	Birthplace string      `json:"place_of_birth"`
-	Profile    string      `json:"profile_path"`
-	KnownFor   []tmdbMovie `json:"known_for"`
-	Adult      bool        `json:"adult"`
-	Popularity float64     `json:"popularity"`
+	ID          int64       `json:"id"`
+	Name        string      `json:"name"`
+	Department  string      `json:"known_for_department"`
+	Biography   string      `json:"biography"`
+	Birthday    string      `json:"birthday"`
+	Deathday    *string     `json:"deathday"`
+	Birthplace  string      `json:"place_of_birth"`
+	Profile     string      `json:"profile_path"`
+	AlsoKnownAs []string    `json:"also_known_as"`
+	Gender      int         `json:"gender"`
+	IMDbID      string      `json:"imdb_id"`
+	Homepage    string      `json:"homepage"`
+	KnownFor    []tmdbMovie `json:"known_for"`
+	Adult       bool        `json:"adult"`
+	Popularity  float64     `json:"popularity"`
 }
 
 // tmdbKnownVotes reads only the vote counts of a popular page's known_for
@@ -37,7 +41,8 @@ type tmdbKnownVotes struct {
 
 func (p tmdbPerson) person(images string) Person {
 	out := Person{ID: strconv.FormatInt(p.ID, 10), Name: p.Name, Department: p.Department, Biography: p.Biography,
-		Birthday: p.Birthday, Birthplace: p.Birthplace, KnownFor: []Movie{}, Adult: p.Adult}
+		Birthday: p.Birthday, Birthplace: p.Birthplace, KnownFor: []Movie{}, Adult: p.Adult, Popularity: p.Popularity,
+		AlsoKnownAs: p.AlsoKnownAs, Gender: p.Gender, IMDbID: p.IMDbID, Homepage: p.Homepage}
 	if p.Deathday != nil {
 		out.Deathday = *p.Deathday
 	}
@@ -136,11 +141,19 @@ func (t *TMDB) PopularPeople(ctx context.Context, page int) (PersonPage, error) 
 
 // Person returns one stable TMDB person identity.
 func (t *TMDB) Person(ctx context.Context, id string) (Person, error) {
+	return t.PersonByLanguage(ctx, id, "")
+}
+
+func (t *TMDB) PersonByLanguage(ctx context.Context, id, language string) (Person, error) {
 	n, err := tmdbNumericID(id)
 	if err != nil {
 		return Person{}, err
 	}
-	b, err := t.get(ctx, "/person/"+strconv.FormatInt(n, 10), nil)
+	var q url.Values
+	if language != "" {
+		q = url.Values{"language": {language}}
+	}
+	b, err := t.get(ctx, "/person/"+strconv.FormatInt(n, 10), q)
 	if err != nil {
 		return Person{}, err
 	}

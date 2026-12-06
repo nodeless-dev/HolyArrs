@@ -3,10 +3,10 @@ import { t } from '#lib/core/i18n/i18n.svelte.ts';
 
 export type BackupRow = { name: string; kind: string; created_at: string; detail?: string; from_version?: string; to_version?: string };
 
-export const PROJECT_REPO = 'HolyArrs/HolyArrs';
+export const PROJECT_REPO = 'nodeless-dev/HolyArrs';
 export const RELEASE_PAGES = `https://github.com/${PROJECT_REPO}/releases/`;
-// The Docker Hub name users install from (release.yml pushes it).
-export const IMAGE = 'holyarrs/holyarrs';
+// Image name shared by the release ZIP and Synology archives.
+export const IMAGE = 'holyarrs-compat';
 
 // Returns '' when the link is not a plain project release page, so the version shows as text.
 export function releaseLink(link: string | undefined): string {

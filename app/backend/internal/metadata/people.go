@@ -23,15 +23,19 @@ func PeopleProviderFor(ctx context.Context, provider Provider) (PeopleProvider, 
 
 // Person is one stable provider identity. Dates use YYYY-MM-DD when known.
 type Person struct {
-	ID         string  `json:"id"`
-	Name       string  `json:"name"`
-	Department string  `json:"department,omitempty"`
-	Biography  string  `json:"biography,omitempty"`
-	Birthday   string  `json:"birthday,omitempty"`
-	Deathday   string  `json:"deathday,omitempty"`
-	Birthplace string  `json:"birthplace,omitempty"`
-	Profile    string  `json:"profile,omitempty"`
-	KnownFor   []Movie `json:"known_for"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Department  string   `json:"department,omitempty"`
+	Biography   string   `json:"biography,omitempty"`
+	Birthday    string   `json:"birthday,omitempty"`
+	Deathday    string   `json:"deathday,omitempty"`
+	Birthplace  string   `json:"birthplace,omitempty"`
+	Profile     string   `json:"profile,omitempty"`
+	AlsoKnownAs []string `json:"also_known_as,omitempty"`
+	Gender      int      `json:"gender,omitempty"`
+	IMDbID      string   `json:"imdb_id,omitempty"`
+	Homepage    string   `json:"homepage,omitempty"`
+	KnownFor    []Movie  `json:"known_for"`
 	// Adult is TMDB's adult flag; it never leaves the server.
 	Adult bool `json:"-"`
 	// Popularity and KnownForVotes (vote counts of every known_for title,

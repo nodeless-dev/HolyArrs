@@ -11,6 +11,8 @@ import (
 
 func (h *AskHandlers) SeerrRoutes(api *http.ServeMux) {
 	api.HandleFunc("GET /request", h.seerrRequests)
+	api.HandleFunc("GET /request/count", h.seerrRequestCount)
+	api.HandleFunc("GET /user/{id}/requests", h.seerrUserRequests)
 	api.HandleFunc("GET /request/{id}", h.seerrRequest)
 	api.HandleFunc("POST /request", h.seerrMakeRequest)
 	api.HandleFunc("POST /request/{id}/{decision}", h.seerrDecide)
@@ -60,13 +62,44 @@ func seerrRequestShape(v View) map[string]any {
 	}
 }
 
+const seerrRequestWhere = "a.kind IN ('movie', 'show') AND a.tmdb_id != ''"
+
 func (h *AskHandlers) seerrRequests(w http.ResponseWriter, r *http.Request) {
-	where := "a.kind IN ('movie', 'show') AND a.tmdb_id != ''"
+	where := seerrRequestWhere
 	var args []any
 	if !mayApprove(r) {
 		where += " AND " + askMineSQL
 		args = append(args, h.Person(r).UserID)
 	}
+	h.seerrRequestList(w, r, where, args...)
+}
+
+func (h *AskHandlers) seerrUserRequests(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		webserver.Fail(w, http.StatusNotFound, "no such user")
+		return
+	}
+	if id != h.Person(r).UserID {
+		if !mayApprove(r) {
+			webserver.Fail(w, http.StatusForbidden, "your account may not view this user's requests")
+			return
+		}
+		var exists bool
+		err := h.Store.Read().QueryRowContext(r.Context(), "SELECT EXISTS(SELECT 1 FROM users WHERE id = ? AND removed_at = '')", id).Scan(&exists)
+		if err != nil {
+			webserver.Internal(w, "seerr user requests", err)
+			return
+		}
+		if !exists {
+			webserver.Fail(w, http.StatusNotFound, "no such user")
+			return
+		}
+	}
+	h.seerrRequestList(w, r, seerrRequestWhere+" AND "+askMineSQL, id)
+}
+
+func (h *AskHandlers) seerrRequestList(w http.ResponseWriter, r *http.Request, where string, args ...any) {
 	switch r.URL.Query().Get("filter") {
 	case "pending":
 		where += " AND a.state = 'asked'"
@@ -87,6 +120,52 @@ func (h *AskHandlers) seerrRequests(w http.ResponseWriter, r *http.Request) {
 		out = append(out, seerrRequestShape(v))
 	}
 	SeerrPage(w, r, out, 20)
+}
+
+func (h *AskHandlers) seerrRequestCount(w http.ResponseWriter, r *http.Request) {
+	where := seerrRequestWhere
+	var args []any
+	if !mayApprove(r) {
+		where += " AND " + askMineSQL
+		args = append(args, h.Person(r).UserID)
+	}
+	rows, err := h.Store.Read().QueryContext(r.Context(), "SELECT a.kind, a.state, count(*) FROM asks a WHERE "+where+" GROUP BY a.kind, a.state", args...)
+	if err != nil {
+		webserver.Internal(w, "seerr request count", err)
+		return
+	}
+	defer rows.Close()
+	out := map[string]int{"total": 0, "movie": 0, "tv": 0, "pending": 0, "approved": 0, "declined": 0, "processing": 0, "available": 0, "completed": 0}
+	for rows.Next() {
+		var kind, state string
+		var n int
+		if err := rows.Scan(&kind, &state, &n); err != nil {
+			webserver.Internal(w, "seerr request count", err)
+			return
+		}
+		if kind == "show" {
+			kind = "tv"
+		}
+		out[kind] += n
+		out["total"] += n
+		switch state {
+		case domain.AskAsked:
+			out["pending"] += n
+		case domain.AskApproved:
+			out["approved"] += n
+			out["processing"] += n
+		case domain.AskTurnedDown:
+			out["declined"] += n
+		case domain.AskAvailable:
+			out["available"] += n
+			out["completed"] += n
+		}
+	}
+	if err := rows.Err(); err != nil {
+		webserver.Internal(w, "seerr request count", err)
+		return
+	}
+	webserver.WriteJSON(w, http.StatusOK, out)
 }
 
 func (h *AskHandlers) seerrRequestByID(w http.ResponseWriter, r *http.Request) (View, bool) {

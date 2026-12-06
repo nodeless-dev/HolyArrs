@@ -220,7 +220,7 @@ func (h *handler) putSeriesOne(ctx context.Context, t mediafiles.Title, in serie
 	return nil, nil
 }
 
-// deleteTitle takes a show or movie out of the Library. The row stays as
+// deleteTitle takes a show, movie or artist out of the Library. The row stays as
 // removed, so its id is never reused. deleteFiles takes the files too,
 // but only when the setting allows it, and they go to the holding folder
 // first like every delete. An import exclusion puts the title on the
@@ -232,9 +232,9 @@ func (h *handler) deleteTitle(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	kind := "movie"
-	if h.side == "sonarr" {
-		kind = "show"
+	kind := h.folderKind()
+	if h.side == "lidarr" {
+		kind = "artist"
 	}
 	if _, err := h.title(ctx, id, kind); err != nil {
 		internalError(w, err)

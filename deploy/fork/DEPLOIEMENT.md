@@ -1,27 +1,23 @@
 # HolyArrs Compatibility Fork @VERSION@
 
-Le ZIP contient un Dockerfile qui assemble l’image à partir des fichiers Linux fournis. Docker Compose et BuildKit sont nécessaires sur le serveur. Les architectures disponibles sont `linux/amd64` et `linux/arm64`.
+This release supports Linux amd64 and arm64. Verify the download with the matching SHA-256 file. After extracting the Docker ZIP, run `sha256sum -c SHA256SUMS` to verify its contents.
 
-Sur le serveur, vérifie le ZIP avec le fichier `.sha256` joint à la release, puis extrais-le. Dans le dossier extrait, `sha256sum -c SHA256SUMS` vérifie les fichiers de déploiement.
+## Prepare the image
 
-## Instance existante
+In Synology Container Manager, import the release TAR for the NAS processor. The imported image is tagged `holyarrs-compat:@VERSION@`.
 
-Sauvegarde `/config`. Depuis le dossier extrait, construis l’image locale.
+To build the image on a Docker server, extract the ZIP and run the following command from the extracted directory.
 
 ```sh
 docker build -t holyarrs-compat:@VERSION@ .
 ```
 
-Dans ton Compose habituel, remplace l’image du service HolyArrs par `holyarrs-compat:@VERSION@`. Conserve tes volumes, chemins et paramètres. L’image désactive par défaut la mise à jour automatique vers la version officielle. Relance le service avec `docker compose up -d holyarrs` si son nom est `holyarrs`.
+## Upgrade an existing project
 
-## Nouvelle instance
+Back up the configuration. Change the HolyArrs service image to `holyarrs-compat:@VERSION@` and keep the existing volumes, media paths, ports, and environment. Redeploy it from Container Manager, or run `docker compose up -d holyarrs` if the service is named `holyarrs`.
 
-Construis d’abord l’image avec la commande ci-dessus. Dans `compose.yaml`, remplace les chemins d’exemple par tes montages et adapte les paramètres à ton serveur. Lance ensuite `docker compose up -d`. Le Compose fourni reprend celui du projet officiel avec le tag du fork.
+For a new project, use the included `compose.yaml` and set the mount paths for the server before starting it.
 
-## Intégrations
+The application checks the fork's GitHub releases. An update is applied by importing or building the new image and redeploying the service.
 
-- Ruddarr utilise `/radarr` et `/sonarr` avec leurs clés dédiées dans les réglages API de HolyArrs.
-- Streamyfin utilise `/seer` avec la connexion Jellyfin. Quick Connect nécessite son activation sur Jellyfin. Une clé HolyArrs représente son titulaire et doit correspondre au compte Jellyfin lié.
-- Si HolyArrs utilise déjà un préfixe comme `/holyarrs`, conserve-le avant ces chemins.
-
-Les [sources de cette version](https://github.com/nodeless-dev/HolyArrs/tree/@VERSION@) sont publiées sur GitHub sous AGPL-3.0.
+See the [client configuration guide](https://github.com/nodeless-dev/HolyArrs/blob/v@VERSION@/docs/reference/old-app-api-clients.md) and the [source for this release](https://github.com/nodeless-dev/HolyArrs/tree/v@VERSION@).

@@ -489,7 +489,6 @@ func serve(ctx context.Context, c config, o runOpts) error {
 	he := &health.Engine{Store: s, Version: version, UnreadUserLists: func(ctx context.Context) map[string]string { return accounts.UnreadUserLists(ctx, s.Read()) }, ConfigUnmapped: unmapped, ConfigDir: c.ConfigDir, Publish: func(topic string, data any) { hub.Publish(topic, data) },
 		Backups: backupsHealth(bm), SourcesOn: sourcesOn, SavePath: c.SavePath}
 	uc := newUpdateChecker(s)
-	switching := wireInstaller(c, s, uc, stop)
 	WireUpdateChecks(he, uc)
 	he.Register(q)
 	// History clean-up: once a day, old Events past their keep time.
@@ -743,15 +742,11 @@ func serve(ctx context.Context, c config, o runOpts) error {
 	if o.ready != nil {
 		o.ready(reg, ln.Addr().String())
 	}
-	markReady(ctx, ln.Addr().String()+c.URLBase)
 	if err := <-served; err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	if restarting.Load() {
 		return errRestart
-	}
-	if switching.Load() {
-		return errSwitch
 	}
 	if code := exitCode.Load(); code >= 0 {
 		return errAppExit{int(code)}
@@ -784,13 +779,10 @@ func main() {
 	if err != nil {
 		os.Exit(2)
 	}
-	launchUpdate(c)
 	var ex errAppExit
 	if err := run(c); errors.Is(err, errRestart) {
 		log.Printf("holyarrs: stopping so the restore is put in place on the next start")
 		os.Exit(exitRestart)
-	} else if errors.Is(err, errSwitch) {
-		switchVersion()
 	} else if errors.As(err, &ex) {
 		log.Printf("holyarrs: stopped as asked for from the controls (exit %d)", ex.code)
 		os.Exit(ex.code)

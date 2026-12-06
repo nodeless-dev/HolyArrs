@@ -38,12 +38,35 @@ var exploreListPath = regexp.MustCompile(`^/((movie|tv)/[1-9][0-9]{0,11}/(recomm
 
 // ExploreList reads one allowed TMDB list.
 func (t *TMDB) ExploreList(ctx context.Context, kind, path string, q url.Values) ([]DiscoverItem, error) {
+	page, err := t.ExploreListPage(ctx, kind, path, q)
+	return page.Items, err
+}
+
+// ExplorePage carries the pagination reported by the provider for a single list.
+type ExplorePage struct {
+	Items                          []DiscoverItem
+	Page, TotalPages, TotalResults int
+}
+
+type ExplorePager interface {
+	ExploreListPage(context.Context, string, string, url.Values) (ExplorePage, error)
+}
+
+func ExplorePagerFor(ctx context.Context, provider Provider) (ExplorePager, bool) {
+	if sw, ok := provider.(*Switch); ok {
+		provider = sw.pick(ctx)
+	}
+	p, ok := provider.(ExplorePager)
+	return p, ok
+}
+
+func (t *TMDB) ExploreListPage(ctx context.Context, kind, path string, q url.Values) (ExplorePage, error) {
 	if (kind != "movie" && kind != "show") || !exploreListPath.MatchString(path) {
-		return nil, fmt.Errorf("explore list %q is not allowed", path)
+		return ExplorePage{}, fmt.Errorf("explore list %q is not allowed", path)
 	}
 	names, err := t.genreNames(ctx, kind)
 	if err != nil {
-		return nil, err
+		return ExplorePage{}, err
 	}
 	v := url.Values{"language": {"en-US"}}
 	for k, vals := range q {
@@ -51,15 +74,19 @@ func (t *TMDB) ExploreList(ctx context.Context, kind, path string, q url.Values)
 	}
 	b, err := t.get(ctx, path, v)
 	if err != nil {
-		return nil, err
+		return ExplorePage{}, err
 	}
 	var res struct {
-		Results []tmdbListItem `json:"results"`
+		Results      []tmdbListItem `json:"results"`
+		Page         int            `json:"page"`
+		TotalPages   int            `json:"total_pages"`
+		TotalResults int            `json:"total_results"`
 	}
 	if err := json.Unmarshal(b, &res); err != nil {
-		return nil, fmt.Errorf("TMDB: odd answer: %w", err)
+		return ExplorePage{}, fmt.Errorf("TMDB: odd answer: %w", err)
 	}
-	return t.items(kind, res.Results, names, maxDiscover), nil
+	return ExplorePage{Items: t.items(kind, res.Results, names, maxDiscover), Page: res.Page,
+		TotalPages: res.TotalPages, TotalResults: res.TotalResults}, nil
 }
 
 // CollectionLister lists the movies of a TMDB collection, for Finish the
@@ -124,42 +151,26 @@ func (t *TMDB) PersonCredits(ctx context.Context, name string) ([]DiscoverItem, 
 	if len(found.Results) == 0 || found.Results[0].ID <= 0 {
 		return []DiscoverItem{}, nil
 	}
-	b, err = t.get(ctx, "/person/"+strconv.FormatInt(found.Results[0].ID, 10)+"/combined_credits", url.Values{"language": {"en-US"}})
+	credits, err := t.PersonCombinedCredits(ctx, "tmdb:"+strconv.FormatInt(found.Results[0].ID, 10), "en-US")
 	if err != nil {
 		return nil, err
 	}
-	var cr struct {
-		Cast []tmdbListItem `json:"cast"`
-		Crew []tmdbListItem `json:"crew"`
-	}
-	if err := json.Unmarshal(b, &cr); err != nil {
-		return nil, fmt.Errorf("TMDB: odd answer: %w", err)
-	}
-	movieNames, err := t.genreNames(ctx, "movie")
-	if err != nil {
-		return nil, err
-	}
-	showNames, err := t.genreNames(ctx, "show")
-	if err != nil {
-		return nil, err
-	}
-	var movies, shows []tmdbListItem
-	seen := map[string]bool{}
-	for _, m := range append(cr.Cast, cr.Crew...) {
-		key := m.MediaType + strconv.FormatInt(m.ID, 10)
+	var movies, shows []DiscoverItem
+	seen := map[[2]string]bool{}
+	for _, c := range append(credits.Cast, credits.Crew...) {
+		item := c.Title
+		key := [2]string{item.Kind, item.TMDBID}
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
-		switch m.MediaType {
-		case "movie":
-			movies = append(movies, m)
-		case "tv":
-			shows = append(shows, m)
+		if item.Kind == "movie" {
+			movies = append(movies, item)
+		} else {
+			shows = append(shows, item)
 		}
 	}
-	out := t.items("movie", movies, movieNames, len(movies))
-	out = append(out, t.items("show", shows, showNames, len(shows))...)
+	out := append(movies, shows...)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Popularity > out[j].Popularity })
 	return out[:min(len(out), maxDiscover)], nil
 }

@@ -16,12 +16,31 @@ import (
 
 func (h *Handlers) SeerrRoutes(api *http.ServeMux) {
 	api.HandleFunc("GET /search", h.seerrSearch)
+	api.HandleFunc("GET /person/{id}", h.seerrPerson)
+	api.HandleFunc("GET /person/{id}/combined_credits", h.seerrPersonCredits)
 	api.HandleFunc("GET /discover/trending", h.seerrDiscover("trending", ""))
 	api.HandleFunc("GET /discover/movies", h.seerrDiscover("popular", "movie"))
 	api.HandleFunc("GET /discover/tv", h.seerrDiscover("popular", "show"))
 	api.HandleFunc("GET /movie/{id}", h.seerrDetails("movie"))
 	api.HandleFunc("GET /tv/{id}", h.seerrDetails("show"))
 	api.HandleFunc("GET /tv/{id}/season/{number}", h.seerrSeason)
+	for _, route := range []struct{ prefix, kind string }{{"movie", "movie"}, {"tv", "show"}} {
+		api.HandleFunc("GET /"+route.prefix+"/{id}/similar", h.seerrRelated(route.kind, "similar"))
+		api.HandleFunc("GET /"+route.prefix+"/{id}/recommendations", h.seerrRelated(route.kind, "recommendations"))
+	}
+	for _, route := range []struct{ prefix, kind, id, query string }{
+		{"movies/genre", "movie", "genreId", "with_genres"}, {"tv/genre", "show", "genreId", "with_genres"},
+		{"movies/studio", "movie", "studioId", "with_companies"}, {"tv/network", "show", "networkId", "with_networks"},
+	} {
+		api.HandleFunc("GET /discover/"+route.prefix+"/{"+route.id+"}", h.seerrFilteredDiscover(route.kind, route.id, route.query))
+	}
+	api.HandleFunc("GET /discover/movies/language/{language}", h.seerrFilteredDiscover("movie", "language", "with_original_language"))
+	api.HandleFunc("GET /discover/tv/language/{language}", h.seerrFilteredDiscover("show", "language", "with_original_language"))
+	api.HandleFunc("GET /discover/keyword/{keywordId}/movies", h.seerrFilteredDiscover("movie", "keywordId", "with_keywords"))
+	api.HandleFunc("GET /discover/movies/upcoming", h.seerrUpcoming("movie", "primary_release_date.gte"))
+	api.HandleFunc("GET /discover/tv/upcoming", h.seerrUpcoming("show", "first_air_date.gte"))
+	api.HandleFunc("GET /discover/genreslider/movie", h.seerrGenreSliders("movie"))
+	api.HandleFunc("GET /discover/genreslider/tv", h.seerrGenreSliders("show"))
 }
 
 func seerrImage(raw string) any {
@@ -113,12 +132,11 @@ func (h *Handlers) seerrMedia(r *http.Request, v ItemView) (map[string]any, erro
 	return out, nil
 }
 
-func (h *Handlers) seerrItems(w http.ResponseWriter, r *http.Request, items []metadata.DiscoverItem) {
+func (h *Handlers) seerrRows(r *http.Request, items []metadata.DiscoverItem) ([]map[string]any, error) {
 	items = h.KidItems(r.Context(), h.KidMax(r), items, len(items))
 	views, err := h.JoinItems(r.Context(), items, h.UserID(r), len(items))
 	if err != nil {
-		webserver.Internal(w, "seerr discover", err)
-		return
+		return nil, err
 	}
 	out := make([]map[string]any, 0, len(views))
 	for _, v := range views {
@@ -129,13 +147,21 @@ func (h *Handlers) seerrItems(w http.ResponseWriter, r *http.Request, items []me
 		if v.InLibrary || v.Ask != nil || len(v.OwnedOn) != 0 {
 			row["mediaInfo"], err = h.seerrMedia(r, v)
 			if err != nil {
-				webserver.Internal(w, "seerr discover", err)
-				return
+				return nil, err
 			}
 		}
 		out = append(out, row)
 	}
-	requests.SeerrPage(w, r, out, 20)
+	return out, nil
+}
+
+func (h *Handlers) seerrItems(w http.ResponseWriter, r *http.Request, items []metadata.DiscoverItem) {
+	rows, err := h.seerrRows(r, items)
+	if err != nil {
+		webserver.Internal(w, "seerr discover", err)
+		return
+	}
+	requests.SeerrPage(w, r, rows, 20)
 }
 
 func (h *Handlers) seerrSearch(w http.ResponseWriter, r *http.Request) {
@@ -148,6 +174,10 @@ func (h *Handlers) seerrSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	if provider, ok := metadata.MultiSearcherFor(ctx, h.Metadata); ok {
+		h.seerrMixedSearch(w, r, provider, q)
+		return
+	}
 	items := []metadata.DiscoverItem{}
 	for _, kind := range h.KindsOn("") {
 		if kind == "movie" {
@@ -293,13 +323,20 @@ func (h *Handlers) seerrDetails(kind string) http.HandlerFunc {
 			}
 			keywords = append(keywords, keyword)
 		}
-		languages := []map[string]string{}
-		if d.OriginalLanguage != "" {
-			languages = append(languages, map[string]string{"iso_639_1": d.OriginalLanguage, "name": mediafiles.LanguageName(d.OriginalLanguage)})
+		languages := append([]metadata.DetailLanguage{}, d.LanguageDetails...)
+		if len(languages) == 0 && d.OriginalLanguage != "" {
+			name := mediafiles.LanguageName(d.OriginalLanguage)
+			languages = append(languages, metadata.DetailLanguage{Code: d.OriginalLanguage, Name: name, English: name})
 		}
 		out["keywords"], out["spokenLanguages"] = keywords, languages
-		if d.Dates != nil {
-			out["firstAirDate"], out["lastAirDate"], out["releaseDate"] = d.Dates.FirstAir, d.Dates.LastAir, d.Dates.Theaters
+		if kind == "movie" && d.ReleaseDate != "" {
+			out["releaseDate"] = d.ReleaseDate
+		} else if d.Dates != nil {
+			if kind == "show" {
+				out["firstAirDate"], out["lastAirDate"] = d.Dates.FirstAir, d.Dates.LastAir
+			} else if d.Released == "" {
+				out["releaseDate"] = d.Dates.Theaters
+			}
 		}
 		seasons := make([]map[string]any, 0, len(d.Seasons))
 		for _, s := range d.Seasons {
@@ -320,11 +357,22 @@ func (h *Handlers) seerrDetails(kind string) http.HandlerFunc {
 			genres = append(genres, map[string]string{"name": g})
 		}
 		out["credits"], out["genres"] = map[string]any{"cast": cast, "crew": crew}, genres
-		similar := []map[string]any{}
-		for _, v := range h.KidItems(r.Context(), h.KidMax(r), d.Similar, len(d.Similar)) {
-			similar = append(similar, seerrResult(v))
+		relatedRows := func(items []metadata.DiscoverItem) []map[string]any {
+			out := make([]map[string]any, 0, len(items))
+			for _, item := range h.KidItems(r.Context(), h.KidMax(r), items, len(items)) {
+				out = append(out, seerrResult(item))
+			}
+			return out
 		}
-		out["relatedVideos"], out["similar"], out["recommendations"] = []any{}, map[string]any{"results": similar}, map[string]any{"results": similar}
+		videos := make([]map[string]any, 0, len(d.Videos))
+		for _, video := range d.Videos {
+			if link := video.YouTubeURL(); link != "" {
+				videos = append(videos, map[string]any{"key": video.Key, "name": video.Name, "type": video.Type, "site": "YouTube", "url": link})
+			}
+		}
+		out["relatedVideos"] = videos
+		out["similar"] = map[string]any{"results": relatedRows(d.Related)}
+		out["recommendations"] = map[string]any{"results": relatedRows(d.Similar)}
 		webserver.WriteJSON(w, http.StatusOK, out)
 	}
 }

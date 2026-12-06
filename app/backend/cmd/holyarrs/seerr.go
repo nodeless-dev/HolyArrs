@@ -2,12 +2,16 @@ package main
 
 import (
 	"net/http"
+	"regexp"
 
 	"github.com/HolyArrs/holyarrs/app/backend/internal/accounts"
 	"github.com/HolyArrs/holyarrs/app/backend/internal/core/webserver"
+	"github.com/HolyArrs/holyarrs/app/backend/internal/metadata"
 )
 
 const seerrAPI = "/seer/api/v1"
+
+var seerrGenreImageSize = regexp.MustCompile(`^w780_filter\(duotone,[0-9A-Fa-f]{6},[0-9A-Fa-f]{6}\)$`)
 
 func (a *handlers) seerrRoutes(rt *webserver.Router) {
 	if a.s.Auth == nil {
@@ -23,7 +27,8 @@ func (a *handlers) seerrRoutes(rt *webserver.Router) {
 	rt.Get(accounts.SeerrImagePath, webserver.NeedPublic, func(w http.ResponseWriter, r *http.Request) {
 		// Normalize the portrait crops used by the Seerr client to the
 		// existing TMDB cache sizes. Only that cache can construct a URL.
-		switch r.PathValue("size") {
+		size := r.PathValue("size")
+		switch size {
 		case "w300_and_h450_face":
 			r.SetPathValue("size", "w342")
 		case "w600_and_h900_bestv2", "w600_and_h600_bestv2":
@@ -32,6 +37,10 @@ func (a *handlers) seerrRoutes(rt *webserver.Router) {
 			r.SetPathValue("size", "w780")
 		case "w1000_and_h450_multi_faces", "w1920_and_h800_multi_faces":
 			r.SetPathValue("size", "w1280")
+		default:
+			if seerrGenreImageSize.MatchString(size) {
+				r.SetPathValue("size", "w780")
+			}
 		}
 		a.tmdbArtwork(w, r)
 	})
@@ -42,17 +51,28 @@ func (a *handlers) seerrRoutes(rt *webserver.Router) {
 	api := http.NewServeMux()
 	api.HandleFunc("GET /auth/me", a.s.Auth.SeerrMe)
 	rt.Get(accounts.SeerrJellyfinUserPath, webserver.NeedSignedIn, a.s.Auth.SeerrJellyfinUser)
-	api.HandleFunc("GET /settings/discover", func(w http.ResponseWriter, _ *http.Request) {
+	api.HandleFunc("GET /settings/discover", func(w http.ResponseWriter, r *http.Request) {
 		out := []map[string]any{
 			{"id": 1, "type": 4, "enabled": true, "order": 0},
 			{"id": 2, "type": 2, "enabled": true, "order": 1},
+		}
+		_, paged := metadata.ExplorePagerFor(r.Context(), a.s.Metadata)
+		_, genres := metadata.ExploreGenreCatalogFor(r.Context(), a.s.Metadata)
+		slide := func(kind int) {
+			out = append(out, map[string]any{"id": len(out) + 1, "type": kind, "enabled": true, "order": len(out)})
 		}
 		for _, k := range a.disc.KindsOn("") {
 			kind := 5
 			if k == "show" {
 				kind = 9
 			}
-			out = append(out, map[string]any{"id": len(out) + 1, "type": kind, "enabled": true, "order": len(out)})
+			slide(kind)
+			if paged && genres {
+				slide(kind + 1)
+			}
+			if paged {
+				slide(kind + 2)
+			}
 		}
 		webserver.WriteJSON(w, http.StatusOK, out)
 	})
