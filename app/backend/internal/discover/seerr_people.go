@@ -1,6 +1,7 @@
 package discover
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -122,18 +123,23 @@ func (h *Handlers) seerrPersonTitleVisible(r *http.Request, item metadata.Discov
 	return true
 }
 
-func (h *Handlers) seerrMixedSearch(w http.ResponseWriter, r *http.Request, provider metadata.MultiSearcher, term string) {
+func (h *Handlers) seerrMixedSearch(w http.ResponseWriter, r *http.Request, provider metadata.MultiSearcher, term string) bool {
 	if !h.seerrAllowCatalogue(w, r) {
-		return
+		return true
 	}
 	page, language, ok := seerrPageQuery(w, r)
 	if !ok {
-		return
+		return true
 	}
 	found, err := provider.SearchMulti(r.Context(), term, language, page)
+	if errors.Is(err, metadata.ErrNotFound) {
+		// Metadata mirrors without multi-search can still serve the
+		// separate movie and series searches.
+		return false
+	}
 	if err != nil {
 		Fail(w, err)
-		return
+		return true
 	}
 	items := make([]metadata.DiscoverItem, 0, len(found.Results))
 	for _, match := range found.Results {
@@ -149,7 +155,7 @@ func (h *Handlers) seerrMixedSearch(w http.ResponseWriter, r *http.Request, prov
 	rows, err := h.seerrRowsByTitle(r, items)
 	if err != nil {
 		webserver.Internal(w, "seerr search", err)
-		return
+		return true
 	}
 	out := make([]map[string]any, 0, len(found.Results))
 	for _, match := range found.Results {
@@ -184,6 +190,7 @@ func (h *Handlers) seerrMixedSearch(w http.ResponseWriter, r *http.Request, prov
 		page = found.Page
 	}
 	webserver.WriteJSON(w, http.StatusOK, map[string]any{"page": page, "totalPages": found.TotalPages, "totalResults": found.TotalResults, "results": out})
+	return true
 }
 
 func seerrOriginalTitle(row map[string]any, kind, language, original string, genreIDs []int64) {

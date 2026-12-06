@@ -174,8 +174,7 @@ func (h *Handlers) seerrSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	if provider, ok := metadata.MultiSearcherFor(ctx, h.Metadata); ok {
-		h.seerrMixedSearch(w, r, provider, q)
+	if provider, ok := metadata.MultiSearcherFor(ctx, h.Metadata); ok && h.seerrMixedSearch(w, r, provider, q) {
 		return
 	}
 	items := []metadata.DiscoverItem{}

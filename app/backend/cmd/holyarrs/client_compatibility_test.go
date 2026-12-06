@@ -91,8 +91,7 @@ func (s seerrTestMetadata) Discover(_ context.Context, _, kind, _, _ string) ([]
 
 func (s seerrTestMetadata) SearchMulti(_ context.Context, term, language string, page int) (metadata.MultiSearchPage, error) {
 	if term == "Dune" && language == "" && page == 1 {
-		movie := metadata.DiscoverItem{TMDBID: "693134", Kind: "movie", Name: "Dune: Part Two"}
-		return metadata.MultiSearchPage{Page: 1, TotalPages: 1, TotalResults: 1, Results: []metadata.MultiSearchResult{{Title: &movie}}}, nil
+		return metadata.MultiSearchPage{}, metadata.ErrNotFound
 	}
 	if term != "Performer" || language != "fr-FR" || page != 2 {
 		return metadata.MultiSearchPage{}, fmt.Errorf("unexpected multi-search %q %q %d", term, language, page)
