@@ -10,10 +10,12 @@ An independent fork of [HolyArrs](https://github.com/HolyArrs/HolyArrs) that ext
 Download the Docker ZIP from the [latest release](https://github.com/nodeless-dev/HolyArrs/releases/latest). It contains the Compose file, Dockerfile, deployment guide and checksums for Linux amd64 and arm64.
 
 - **New installation** — Extract the ZIP, adjust the host paths in `compose.yaml` and start it with Docker Compose or import it as a project in Synology Container Manager.
-- **Existing installation** — Back up the configuration volume and change the `image` line in your existing Compose file. Keep the same volumes, ports and environment. For this release, use `ghcr.io/nodeless-dev/holyarrs:2.1.0`.
+- **Existing installation** — For upstream HolyArrs 1.3.27 or this fork's 2.0.0, back up the configuration volume and change the `image` line in your existing Compose file to `ghcr.io/nodeless-dev/holyarrs:2.1.0`. Keep the same volumes, ports and environment.
 - **Offline installation** — Build the image from the ZIP or import the Synology TAR for your NAS architecture. Both use the same image tag.
 
 The deployment guide in the ZIP includes the commands and checksum instructions.
+
+Upstream HolyArrs 1.3.28 has database migrations beyond this fork's 2.1.0. Keep installations already migrated to 1.3.28 on their current image.
 
 ## Connect a client
 
